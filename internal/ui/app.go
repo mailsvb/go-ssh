@@ -1,0 +1,362 @@
+// Package ui implements the Gio user interface of go-ssh.
+package ui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"image"
+	"slices"
+	"sync"
+
+	"gioui.org/app"
+	"gioui.org/io/key"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/widget/material"
+
+	"go-ssh/internal/config"
+	"go-ssh/internal/native"
+	"go-ssh/internal/sshclient"
+	"go-ssh/internal/sshkey"
+)
+
+// AppName is shown in the window title.
+const AppName = "go-ssh"
+
+// App is the whole application state. All fields are owned by the UI
+// goroutine; background work hands results back through post.
+type App struct {
+	w  *app.Window
+	th *material.Theme
+
+	store   config.Store
+	cfg     *config.Config
+	cfgPath string
+
+	form    *connectForm
+	overlay *hostKeyOverlay
+
+	// Native window services (file dialogs, drag and drop).
+	native *native.Host
+	// Questions about existing transfer targets, oldest first.
+	conflicts []*conflictOverlay
+	// Where dropped files are taken, for the native drop callbacks.
+	drop  dropZone
+	dragQ chan func()
+
+	// Open sessions, one tab each, and the index of the shown one; -1 shows
+	// the connect screen.
+	sessions []*terminalView
+	active   int
+	tabs     tabBar
+	tabMenu  tabMenu
+
+	connecting bool
+	cancel     context.CancelFunc
+	status     string
+	statusErr  bool
+
+	mu    sync.Mutex
+	queue []func()
+}
+
+// Run drives the window until it is closed.
+func Run(w *app.Window) error {
+	a := &App{w: w, th: newTheme(), form: newConnectForm(), cfg: &config.Config{}, active: -1, native: native.New()}
+	if p, err := config.ResolvePath(); err != nil {
+		a.setStatus("Cannot locate config file: "+err.Error(), true)
+	} else {
+		a.store = config.Store{Path: p}
+		a.cfgPath = p
+		if c, err := a.store.Load(); err != nil {
+			a.setStatus(err.Error(), true)
+		} else {
+			a.cfg = c
+		}
+	}
+
+	a.startDragQueue()
+	a.native.SetDropHandler(a)
+
+	var ops op.Ops
+	for {
+		ev := w.Event()
+		a.native.Event(ev)
+		switch e := ev.(type) {
+		case app.DestroyEvent:
+			for _, tv := range a.sessions {
+				tv.close()
+			}
+			if a.cancel != nil {
+				a.cancel()
+			}
+			if a.overlay != nil {
+				a.overlay.answer(false)
+			}
+			return e.Err
+		case app.FrameEvent:
+			a.drain()
+			gtx := app.NewContext(&ops, e)
+			a.layout(gtx)
+			e.Frame(gtx.Ops)
+		}
+	}
+}
+
+// post schedules f on the UI goroutine.
+func (a *App) post(f func()) {
+	a.mu.Lock()
+	a.queue = append(a.queue, f)
+	a.mu.Unlock()
+	a.w.Invalidate()
+}
+
+func (a *App) drain() {
+	a.mu.Lock()
+	q := a.queue
+	a.queue = nil
+	a.mu.Unlock()
+	for _, f := range q {
+		f()
+	}
+}
+
+func (a *App) setStatus(msg string, isErr bool) {
+	a.status, a.statusErr = msg, isErr
+}
+
+func (a *App) layout(gtx layout.Context) {
+	var zone image.Rectangle
+	if len(a.sessions) == 0 {
+		a.layoutConnect(gtx)
+	} else {
+		tabsH := 0
+		layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				d := a.layoutTabs(gtx)
+				tabsH = d.Size.Y
+				return d
+			}),
+			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Min = gtx.Constraints.Max
+				if tv := a.current(); tv != nil {
+					return tv.layout(gtx, a.th)
+				}
+				return a.layoutConnect(gtx)
+			}),
+		)
+		zone = image.Rectangle{}
+		if tv := a.current(); tv != nil && !tv.modal() {
+			zone = tv.panelRect.Add(image.Pt(0, tabsH))
+		}
+	}
+	if a.overlay != nil || len(a.conflicts) > 0 {
+		zone = image.Rectangle{}
+	}
+	if a.tabMenu.open {
+		zone = image.Rectangle{}
+	}
+	a.drop.set(zone)
+	a.layoutTabMenu(gtx)
+	// Transfer questions belong to a session but show over any tab.
+	if a.overlay == nil {
+		a.layoutConflicts(gtx)
+	}
+	// The host key prompt is modal and may arrive while another tab is shown.
+	if a.overlay != nil {
+		if a.overlay.layout(gtx, a.th) {
+			a.overlay = nil
+			a.w.Invalidate()
+		}
+	}
+}
+
+// connect starts a connection attempt using the form values. Key login is
+// preferred: a key stored for the connection is tried before a typed
+// password, and a stored password is the fallback for a key.
+func (a *App) connect() {
+	host, port, user, cred, ok := a.form.values()
+	if !ok {
+		return
+	}
+	store := a.form.store.Value
+	p := sshclient.Params{Host: host, Port: port, User: user, Password: cred.password}
+	var cfgKey *sshkey.Key
+	var cfgPassphrase string
+	if existing, found := a.cfg.Find(user, host, port); found {
+		p.Pinned = existing.HostKey
+		switch {
+		case cred.key == nil && existing.PrivateKey != "":
+			if k, err := sshkey.ParseText(existing.PrivateKey); err == nil {
+				cfgKey, cfgPassphrase = k, existing.KeyPassphrase
+			}
+		case cred.key != nil && existing.Password != "":
+			p.Password = existing.Password
+		}
+	}
+	label := config.Connection{Host: host, Port: port, User: user}.Label()
+	tab := tabLabel(user, host, port)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	a.cancel = cancel
+	a.connecting = true
+	a.setStatus("Connecting to "+label+" …", false)
+
+	go func() {
+		verify := func(req sshclient.HostKeyRequest) bool {
+			reply := make(chan bool, 1)
+			a.post(func() { a.overlay = newHostKeyOverlay(req, reply) })
+			select {
+			case ok := <-reply:
+				return ok
+			case <-ctx.Done():
+				return false
+			}
+		}
+		var client *sshclient.Client
+		var storedKey []byte
+		var err error
+		switch {
+		case cred.key != nil:
+			// Unlocking may take a moment (key derivation), so it runs here.
+			p.Signer, storedKey, err = cred.key.Decode(cred.passphrase)
+			if err != nil && !errors.Is(err, sshkey.ErrWrongPassphrase) {
+				err = fmt.Errorf("cannot use the key: %w", err)
+			}
+		case cfgKey != nil:
+			// A stored key that cannot be unlocked leaves the password.
+			if signer, _, derr := cfgKey.Decode(cfgPassphrase); derr == nil {
+				p.Signer = signer
+			}
+		}
+		if err == nil {
+			client, err = sshclient.Dial(ctx, p, verify)
+		}
+		a.post(func() {
+			a.connecting = false
+			a.cancel = nil
+			cancel()
+			if err != nil {
+				if errors.Is(err, sshclient.ErrHostKeyRejected) {
+					a.setStatus("Host key rejected — connection aborted.", true)
+				} else if errors.Is(err, sshkey.ErrWrongPassphrase) {
+					a.setStatus("Wrong key passphrase.", true)
+				} else {
+					a.setStatus("Connection failed: "+err.Error(), true)
+				}
+				if a.current() != nil { // the connect screen is not shown
+					a.tabs.notify(a.status, true)
+				}
+				return
+			}
+			a.setStatus("", false)
+			if store {
+				hk := client.HostKey
+				// Only the fields this login used change; a key stored next
+				// to the password stays.
+				a.cfg.Edit(user, host, port, func(e *config.Connection) {
+					e.HostKey = &hk
+					if cred.password != "" {
+						e.Password = cred.password
+					}
+					if cred.key != nil {
+						e.PrivateKey = string(storedKey)
+						e.KeyPassphrase = cred.passphrase
+					}
+				})
+				if err := a.store.Save(a.cfg); err != nil {
+					a.setStatus("Connected, but saving config failed: "+err.Error(), true)
+				}
+			}
+			tv := newTerminalView(a, client, label, loginInfo{host: host, port: port, user: user, password: p.Password})
+			tv.tabText = tab
+			a.sessions = append(a.sessions, tv)
+			a.activate(len(a.sessions) - 1)
+			if client.UsedPassword {
+				if p.Signer != nil {
+					a.tabs.notify("The key was not accepted for "+label+"; logged in with the password.", false)
+				}
+				tv.startKeyCheck()
+			}
+		})
+	}()
+}
+
+// current returns the shown session, or nil when the connect screen is shown.
+func (a *App) current() *terminalView {
+	if a.active < 0 || a.active >= len(a.sessions) {
+		return nil
+	}
+	return a.sessions[a.active]
+}
+
+// activate shows tab i, or the connect screen for -1.
+func (a *App) activate(i int) {
+	if i >= len(a.sessions) {
+		i = -1
+	}
+	a.active = i
+	if tv := a.current(); tv != nil {
+		tv.focusTries = 0 // grab the keyboard again
+		a.w.Option(app.Title(tv.label + " — " + AppName))
+	} else {
+		a.w.Option(app.Title(AppName))
+	}
+	a.w.Invalidate()
+}
+
+// openNewTab shows a fresh connect screen for another connection.
+func (a *App) openNewTab() {
+	if !a.connecting {
+		a.form = newConnectForm()
+		a.setStatus("", false)
+	}
+	a.form.focusOnce = false
+	a.activate(-1)
+}
+
+// removeSession drops tv from the tabs and picks the tab to show next. It
+// reports whether tv was open.
+func (a *App) removeSession(tv *terminalView) bool {
+	idx := slices.Index(a.sessions, tv)
+	if idx < 0 {
+		return false
+	}
+	tv.files.stop()
+	a.sessions = slices.Delete(a.sessions, idx, idx+1)
+	a.activate(nextActive(a.active, idx, len(a.sessions)))
+	return true
+}
+
+// closeSession disconnects tv on the user's request.
+func (a *App) closeSession(tv *terminalView) {
+	if a.removeSession(tv) {
+		tv.close()
+		if len(a.sessions) == 0 {
+			a.setStatus("Disconnected from "+tv.label+".", false)
+			a.form.focusOnce = false
+		}
+	}
+}
+
+// endSession removes a session whose shell ended. With no tabs left the
+// connect screen shows msg; otherwise the tab bar shows it for a while.
+func (a *App) endSession(tv *terminalView, msg string, isErr bool) {
+	tv.cancel()
+	tv.files.stop()
+	if !a.removeSession(tv) {
+		return
+	}
+	if len(a.sessions) == 0 {
+		if !a.connecting {
+			a.setStatus(msg, isErr)
+		}
+		a.form.focusOnce = false
+		return
+	}
+	a.tabs.notify(msg, isErr)
+}
+
+// keyFocus returns a command focusing tag.
+func keyFocus(tag any) key.FocusCmd { return key.FocusCmd{Tag: tag} }

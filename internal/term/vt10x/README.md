@@ -1,0 +1,10 @@
+Vendored copy of github.com/hinshun/vt10x (commit 5011da428d02, MIT, see LICENSE).
+
+Local changes:
+
+- No platform-specific files: the pty `ResizePty` helpers are dropped and
+  `terminal.go` (from `vt_posix.go`) builds everywhere.
+- Character width (`width.go`): wide runes (emoji, CJK) take two cells, a
+  lead cell with `Width 2` and a continuation cell with `Width 0`; zero-width
+  runes (combining marks, U+FE0F, U+200D) attach to the previous cell's
+  `Comb` instead of taking a cell.

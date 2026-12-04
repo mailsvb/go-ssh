@@ -1,0 +1,4 @@
+/dist/
+# Local config with plain-text passwords — never commit it.
+config.yaml
+.DS_Store

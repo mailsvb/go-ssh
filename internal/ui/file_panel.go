@@ -26,13 +26,15 @@ import (
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 
+	"go-ssh/internal/conn"
 	"go-ssh/internal/native"
 	"go-ssh/internal/remotefs"
-	"go-ssh/internal/transfer"
 )
 
 const (
 	panelRailW       = unit.Dp(18)
+	panelRailWTouch  = unit.Dp(30)  // wide enough for a finger
+	panelFullBelow   = unit.Dp(720) // on mobile the panel covers narrower sessions
 	panelW           = unit.Dp(280) // default width, at most panelDefaultFrac
 	panelDefaultFrac = 0.4
 	panelMaxFrac     = 0.5          // the user may widen it up to this
@@ -51,7 +53,7 @@ const (
 // results back through App.post.
 type filePanel struct {
 	app    *App
-	ex     remotefs.Execer
+	cn     *conn.Conn
 	ctx    context.Context
 	cancel context.CancelFunc
 
@@ -68,6 +70,9 @@ type filePanel struct {
 	grabX     float32 // pointer x within the drag area at the press
 	lastW     int     // width and session width of the last frame, pixels
 	lastTotal int
+	// full is set while the open panel covers the whole session, as on
+	// phones where it would leave the terminal too narrow.
+	full bool
 
 	retryBtn, uploadBtn widget.Clickable
 	// onEdit opens the editor for a remote file.
@@ -132,15 +137,15 @@ type entryRow struct {
 // becomes a drag to another app.
 const dragStartDist = unit.Dp(6)
 
-// newFilePanel returns the panel for a session logged in as user; loginPw
-// is the password used to log in ("" for key logins), tried first when sudo
-// asks for one.
-func newFilePanel(a *App, conn transfer.Conn, user, loginPw string) *filePanel {
+// newFilePanel returns the panel for the session on cn. The login password
+// ("" for key logins) is tried first when sudo asks for one.
+func newFilePanel(a *App, cn *conn.Conn) *filePanel {
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &filePanel{app: a, ex: conn, ctx: ctx, cancel: cancel}
-	p.su.init(remotefs.NewSudo(conn), user, loginPw)
+	p := &filePanel{app: a, cn: cn, ctx: ctx, cancel: cancel}
+	l := cn.Login()
+	p.su.init(cn.Root(), l.User, l.Password)
 	p.list.Axis = layout.Vertical
-	p.xfers = newTransfers(a, p, conn)
+	p.xfers = newTransfers(a, p)
 	return p
 }
 
@@ -191,7 +196,13 @@ func (p *filePanel) chooseDownload(src string) {
 			case err != nil:
 				p.note("Cannot open the file dialog: " + err.Error())
 			case p.ctx.Err() == nil:
-				p.xfers.download(src, dst, false, nil)
+				p.xfers.download(src, dst, false, func(err error) {
+					// On mobile the file is exported from the app's cache now.
+					ferr := p.app.native.FinishSave(dst, err)
+					if err == nil && ferr != nil && !errors.Is(ferr, native.ErrCancelled) {
+						p.app.post(func() { p.note("Cannot export " + name + ": " + ferr.Error()) })
+					}
+				})
 			}
 		})
 	}()
@@ -200,8 +211,16 @@ func (p *filePanel) chooseDownload(src string) {
 // width is the horizontal space the panel takes from a window of width total.
 func (p *filePanel) width(gtx layout.Context, total int) int {
 	p.lastTotal = total
+	p.full = false
 	if !p.open {
+		if mobile {
+			return gtx.Dp(panelRailWTouch)
+		}
 		return gtx.Dp(panelRailW)
+	}
+	if mobile && total < gtx.Dp(panelFullBelow) {
+		p.full, p.lastW = true, total
+		return total
 	}
 	p.lastW = panelWidth(total, p.frac, gtx.Dp(panelW), gtx.Dp(panelMinW))
 	return p.lastW
@@ -293,16 +312,30 @@ func (p *filePanel) refresh(mode remotefs.Mode) {
 	p.gen++
 	gen := p.gen
 	hint := remotefs.Hint{PID: p.pid, Dir: p.osc7Dir}
-	ex, viaSudo := p.ex, p.useSudo()
-	if viaSudo {
-		ex = p.su.sudo
-	}
+	viaSudo := p.useSudo()
+	fast := viaSudo && !p.su.noFast
 	ctx, cancel := context.WithTimeout(p.ctx, panelProbeTimeout)
 	go func() {
 		defer cancel()
-		res, err := remotefs.Probe(ctx, ex, hint, mode, func(r remotefs.Result) {
+		onDir := func(r remotefs.Result) {
 			p.app.post(func() { p.onDir(gen, viaSudo, r) })
-		})
+		}
+		var res remotefs.Result
+		var err error
+		if fast {
+			res, err = rootProbe(ctx, p.cn, hint, mode, onDir)
+			if errors.Is(err, errNoFastPath) {
+				p.app.post(func() { p.su.noFast = true })
+				fast = false
+			}
+		}
+		if !fast {
+			ex := remotefs.Execer(p.cn)
+			if viaSudo {
+				ex = p.su.sudo
+			}
+			res, err = remotefs.Probe(ctx, ex, hint, mode, onDir)
+		}
 		p.app.post(func() { p.finish(gen, mode, viaSudo, res, err) })
 	}()
 	p.app.w.Invalidate()
@@ -330,7 +363,7 @@ func (p *filePanel) finish(gen int, mode remotefs.Mode, viaSudo bool, res remote
 		p.pid = res.PID
 	}
 	var dirErr *remotefs.DirError
-	var sudoErr *remotefs.SudoError
+	var sudoErr *conn.SudoError
 	if err == nil || errors.As(err, &dirErr) {
 		p.setRoot(res.Root)
 	} else if viaSudo && errors.As(err, &sudoErr) {
@@ -500,7 +533,9 @@ func (p *filePanel) layout(gtx layout.Context, th *material.Theme) layout.Dimens
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return p.xfers.layout(gtx, th) }),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions { return p.layoutFooter(gtx, th) }),
 	)
-	p.layoutGrip(gtx, size)
+	if !p.full {
+		p.layoutGrip(gtx, size)
+	}
 	return dims
 }
 
@@ -715,7 +750,8 @@ func (p *filePanel) layoutEntry(gtx layout.Context, th *material.Theme, e remote
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					// Same height whether or not the button shows.
-					if !hovered || !canDownload {
+					// Touch screens have no hover: always shown there.
+					if !(hovered || mobile) || !canDownload {
 						return layout.Dimensions{Size: image.Pt(gtx.Dp(26), gtx.Dp(26))}
 					}
 					return iconButton(gtx, &row.download, func(gtx layout.Context, s int, c color.NRGBA) {

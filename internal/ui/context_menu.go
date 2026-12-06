@@ -74,17 +74,36 @@ func (m *tabMenu) show(at image.Point, tv *terminalView) {
 	*m = tabMenu{open: true, at: at, target: tv, focus: true, btns: m.btns}
 }
 
-// tabMenuPress opens the menu for a right-click on tv's tab, whose left
-// edge is at x0 in window pixels.
+// tabMenuPress opens the menu for a right-click or a long press on tv's
+// tab, whose left edge is at x0 in window pixels.
 func (a *App) tabMenuPress(gtx layout.Context, tv *terminalView, x0 int) {
 	for {
-		ev, ok := gtx.Event(pointer.Filter{Target: &tv.tabMenuTag, Kinds: pointer.Press})
+		ev, ok := gtx.Event(pointer.Filter{Target: &tv.tabMenuTag, Kinds: pointer.Press | pointer.Drag | pointer.Release | pointer.Cancel})
 		if !ok {
-			return
+			break
 		}
-		if e, ok := ev.(pointer.Event); ok && e.Buttons.Contain(pointer.ButtonSecondary) {
+		e, ok := ev.(pointer.Event)
+		if !ok {
+			continue
+		}
+		switch {
+		case e.Kind == pointer.Press && e.Buttons.Contain(pointer.ButtonSecondary):
 			a.tabMenu.show(image.Pt(x0+int(e.Position.X), int(e.Position.Y)), tv)
+		case e.Kind == pointer.Press && e.Source == pointer.Touch:
+			tv.tabTouchAt, tv.tabTouchPos = gtx.Now, e.Position
+			gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(longPressTime)})
+		case e.Kind == pointer.Drag && e.Source == pointer.Touch:
+			d := e.Position.Sub(tv.tabTouchPos)
+			if slop := float32(gtx.Dp(touchSlop)); d.X*d.X+d.Y*d.Y >= slop*slop {
+				tv.tabTouchAt = time.Time{}
+			}
+		case e.Kind == pointer.Release || e.Kind == pointer.Cancel:
+			tv.tabTouchAt = time.Time{}
 		}
+	}
+	if !tv.tabTouchAt.IsZero() && gtx.Now.Sub(tv.tabTouchAt) >= longPressTime {
+		tv.tabTouchAt = time.Time{}
+		a.tabMenu.show(image.Pt(x0+int(tv.tabTouchPos.X), int(tv.tabTouchPos.Y)), tv)
 	}
 }
 
@@ -227,7 +246,7 @@ func (a *App) downloadHistory(tv *terminalView) {
 	go func() {
 		dst, err := a.native.SaveFile("Download history of "+tv.tabText, name)
 		if err == nil {
-			err = writeHistory(tv, dst)
+			err = a.native.FinishSave(dst, writeHistory(tv, dst))
 		}
 		a.post(func() {
 			switch {

@@ -34,10 +34,17 @@ func (s Shell) run(ctx context.Context, script string, stdin io.Reader, stdout i
 	return s.Ex.Exec(ctx, b.String(), stdin, stdout)
 }
 
-const statScript = `if [ -d "$1" ]; then echo d
+// statScript prints "n" for a missing path, "d <uid> <gid>" for a folder
+// and "f <size|-> <mode> <uid> <gid>" for anything else.
+const statScript = `set -f
+if [ -d "$1" ]; then
+  set -- "$1" $(ls -ldn -- "$1" 2>/dev/null)
+  echo "d $4 $5"
 elif [ -e "$1" ] || [ -L "$1" ]; then
-  set -- "$1" "$(ls -ldn -- "$1" 2>/dev/null | cut -c1-10)"
-  if [ -r "$1" ]; then echo "f $(wc -c < "$1" | tr -d ' ') $2"; else echo "f - $2"; fi
+  p=$1
+  set -- "$1" $(ls -ldn -- "$1" 2>/dev/null)
+  m=$(printf '%s' "$2" | cut -c1-10)
+  if [ -r "$p" ]; then echo "f $(wc -c < "$p" | tr -d ' ') $m $4 $5"; else echo "f - $m $4 $5"; fi
 else echo n; fi`
 
 func (s Shell) Stat(ctx context.Context, p string) (Info, error) {
@@ -51,7 +58,9 @@ func (s Shell) Stat(ctx context.Context, p string) (Info, error) {
 	}
 	switch f[0] {
 	case "d":
-		return Info{Exists: true, IsDir: true}, nil
+		info := Info{Exists: true, IsDir: true}
+		parseOwner(&info, f[1:])
+		return info, nil
 	case "f":
 		info := Info{Exists: true, Size: -1}
 		if len(f) > 1 {
@@ -62,9 +71,24 @@ func (s Shell) Stat(ctx context.Context, p string) (Info, error) {
 		if len(f) > 2 {
 			info.Mode = parseLsMode(f[2])
 		}
+		if len(f) > 3 {
+			parseOwner(&info, f[3:])
+		}
 		return info, nil
 	}
 	return Info{}, nil
+}
+
+// parseOwner reads numeric uid and gid from f[0] and f[1].
+func parseOwner(info *Info, f []string) {
+	if len(f) < 2 {
+		return
+	}
+	uid, err1 := strconv.Atoi(f[0])
+	gid, err2 := strconv.Atoi(f[1])
+	if err1 == nil && err2 == nil {
+		info.UID, info.GID, info.HasOwner = uid, gid, true
+	}
 }
 
 func (s Shell) Open(ctx context.Context, p string) (io.ReadCloser, int64, error) {
@@ -131,6 +155,10 @@ func (s Shell) Remove(ctx context.Context, p string) error {
 
 func (s Shell) Chmod(ctx context.Context, p string, mode os.FileMode) error {
 	return shellError(s.run(ctx, `exec chmod "$1" "$2"`, nil, nil, fmt.Sprintf("%o", mode.Perm()), p))
+}
+
+func (s Shell) Chown(ctx context.Context, p string, uid, gid int) error {
+	return shellError(s.run(ctx, `exec chown "$1" "$2"`, nil, nil, fmt.Sprintf("%d:%d", uid, gid), p))
 }
 
 // parseLsMode reads the permission bits from the mode column of ls -l

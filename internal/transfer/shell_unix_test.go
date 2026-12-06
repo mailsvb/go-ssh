@@ -4,17 +4,13 @@ package transfer
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"syscall"
+	"path"
+	"slices"
 	"testing"
-
-	"github.com/pkg/sftp"
-
-	"go-ssh/internal/remotefs"
 )
 
 // localExec runs commands with the local /bin/sh, standing in for a server.
@@ -56,63 +52,72 @@ func (r *sr) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// noSFTP is a connection whose server refuses the sftp subsystem.
-type noSFTP struct{ localExec }
-
-func (noSFTP) SFTP() (*sftp.Client, error) { return nil, errors.New("subsystem request failed") }
-
-func TestSessionFallsBackToShell(t *testing.T) {
-	s := NewSession(noSFTP{})
-	defer s.Close()
-	fs, err := s.FS(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := fs.(Shell); !ok {
-		t.Fatalf("FS = %T, want Shell", fs)
-	}
-	testFS(t, fs)
+// ownerFS reports made-up owners for some paths and records Chown calls.
+type ownerFS struct {
+	RemoteFS
+	owners map[string][2]int
+	chowns []string
 }
 
-// TestShellViaSudoKeepsFile saves a file through a stand-in sudo that wants
-// a password: the content is replaced in place, so the inode, owner, group
-// and permission bits stay, and the password is not written.
-func TestShellViaSudoKeepsFile(t *testing.T) {
-	bin := t.TempDir()
-	fake := "#!/bin/sh\nwhile [ $# -gt 0 ]; do case $1 in -p) shift ;; --) shift; break ;; esac; shift; done\n" +
-		"IFS= read -r got; [ \"$got\" = pw ] || { echo 'sudo: 1 incorrect password attempt' >&2; exit 1; }\nexec \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "sudo"), []byte(fake), 0o755); err != nil {
-		t.Fatal(err)
+func (o *ownerFS) Stat(ctx context.Context, p string) (Info, error) {
+	info, err := o.RemoteFS.Stat(ctx, p)
+	if ow, ok := o.owners[p]; ok && info.Exists {
+		info.UID, info.GID = ow[0], ow[1]
 	}
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	ctx := context.Background()
-	sudo := remotefs.NewSudo(localExec{})
-	if err := sudo.Unlock(ctx, "pw"); err != nil {
-		t.Fatal(err)
-	}
-	p := filepath.Join(t.TempDir(), "conf")
-	if err := os.WriteFile(p, []byte("old\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(p, 0o640); err != nil {
-		t.Fatal(err)
-	}
-	before, _ := os.Stat(p)
+	return info, err
+}
 
-	fs := Shell{Ex: sudo}
-	if err := WriteFile(ctx, fs, p, []byte("new\ncontent\n")); err != nil {
+func (o *ownerFS) Chown(_ context.Context, p string, uid, gid int) error {
+	o.chowns = append(o.chowns, fmt.Sprintf("%s %d:%d", path.Base(p), uid, gid))
+	return nil
+}
+
+func TestUploadKeepOwner(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	old := dir + "/old"
+	if err := os.WriteFile(old, []byte("x"), 0o640); err != nil {
 		t.Fatal(err)
 	}
-	got, err := ReadFile(ctx, fs, p, 1<<20)
-	if err != nil || string(got) != "new\ncontent\n" {
-		t.Fatalf("ReadFile = %q, %v", got, err)
+	fs := &ownerFS{RemoteFS: Shell{Ex: localExec{}}, owners: map[string][2]int{old: {33, 34}, dir: {1000, 50}}}
+
+	if err := UploadKeepOwner(ctx, fs, stringsReader("new"), 3, old, nil); err != nil {
+		t.Fatal(err)
 	}
-	after, _ := os.Stat(p)
-	if !os.SameFile(before, after) || after.Mode() != before.Mode() {
-		t.Errorf("file replaced: mode %v -> %v, same inode %v", before.Mode(), after.Mode(), os.SameFile(before, after))
+	if err := UploadKeepOwner(ctx, fs, stringsReader("new"), 3, dir+"/fresh", nil); err != nil {
+		t.Fatal(err)
 	}
-	bs, as := before.Sys().(*syscall.Stat_t), after.Sys().(*syscall.Stat_t)
-	if bs.Uid != as.Uid || bs.Gid != as.Gid {
-		t.Errorf("owner %d:%d -> %d:%d", bs.Uid, bs.Gid, as.Uid, as.Gid)
+	want := []string{PartName("old") + " 33:34", PartName("fresh") + " 1000:50"}
+	if !slices.Equal(fs.chowns, want) {
+		t.Errorf("chowns %q, want %q", fs.chowns, want)
+	}
+	if fi, _ := os.Stat(old); fi.Mode().Perm() != 0o640 {
+		t.Errorf("mode %v", fi.Mode())
+	}
+
+	fs.chowns = nil
+	if err := Upload(ctx, fs, stringsReader("new"), 3, old, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(fs.chowns) != 0 {
+		t.Errorf("plain Upload changed the owner: %q", fs.chowns)
+	}
+}
+
+func TestStatOwner(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	f := dir + "/f"
+	os.WriteFile(f, []byte("abc"), 0o644)
+	for _, fs := range []RemoteFS{Shell{Ex: localExec{}}, SFTP{C: sftpPipe(t)}} {
+		for _, p := range []string{dir, f} {
+			info, err := fs.Stat(ctx, p)
+			if err != nil || !info.HasOwner || info.UID != os.Getuid() || info.GID < 0 {
+				t.Errorf("%s Stat(%s) = %+v, %v", fs.Method(), p, info, err)
+			}
+		}
+		if err := fs.Chown(ctx, f, os.Getuid(), os.Getgid()); err != nil {
+			t.Errorf("%s Chown to self: %v", fs.Method(), err)
+		}
 	}
 }

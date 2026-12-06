@@ -1,6 +1,6 @@
 //go:build !windows
 
-package remotefs
+package conn
 
 import (
 	"bytes"
@@ -12,7 +12,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+
+	"go-ssh/internal/remotefs"
+	"go-ssh/internal/transfer"
 )
 
 // fakeSudo is a sudo stand-in: it understands -n -S -p -k --, wants the
@@ -77,7 +81,7 @@ const writeCmd = `exec /bin/sh -c 'exec cat > "$1"' sh `
 
 func sudoWrite(t *testing.T, s *Sudo, p, data string) error {
 	t.Helper()
-	return s.Exec(context.Background(), writeCmd+ShellQuote(p), strings.NewReader(data), io.Discard)
+	return s.Exec(context.Background(), writeCmd+remotefs.ShellQuote(p), strings.NewReader(data), io.Discard)
 }
 
 func checkFile(t *testing.T, p, want string) {
@@ -208,12 +212,73 @@ func TestProbeThroughSudo(t *testing.T) {
 	if err := s.Unlock(ctx, "pw"); err != nil {
 		t.Fatal(err)
 	}
-	dir := makeTree(t)
-	res, err := Probe(ctx, s, Hint{PID: -1, Dir: dir}, ModeList, nil)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Dir != dir || !res.Listed || len(res.Entries) != 7 || res.Root {
+	os.Mkdir(filepath.Join(dir, "sub"), 0o755)
+	os.WriteFile(filepath.Join(dir, "f"), nil, 0o644)
+	res, err := remotefs.Probe(ctx, s, remotefs.Hint{PID: -1, Dir: dir}, remotefs.ModeList, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Dir != dir || !res.Listed || len(res.Entries) != 2 || res.Root {
 		t.Errorf("res = %+v", res)
 	}
+}
+
+// TestShellViaSudoKeepsFile saves a file through a stand-in sudo that wants
+// a password: the content is replaced in place, so the inode, owner, group
+// and permission bits stay, and the password is not written.
+func TestShellViaSudoKeepsFile(t *testing.T) {
+	bin := t.TempDir()
+	fake := "#!/bin/sh\nwhile [ $# -gt 0 ]; do case $1 in -p) shift ;; --) shift; break ;; esac; shift; done\n" +
+		"IFS= read -r got; [ \"$got\" = pw ] || { echo 'sudo: 1 incorrect password attempt' >&2; exit 1; }\nexec \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "sudo"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	ctx := context.Background()
+	sudo := NewSudo(localExec{})
+	if err := sudo.Unlock(ctx, "pw"); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "conf")
+	if err := os.WriteFile(p, []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.Stat(p)
+
+	fs := transfer.Shell{Ex: sudo}
+	if err := transfer.WriteFile(ctx, fs, p, []byte("new\ncontent\n")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := transfer.ReadFile(ctx, fs, p, 1<<20)
+	if err != nil || string(got) != "new\ncontent\n" {
+		t.Fatalf("ReadFile = %q, %v", got, err)
+	}
+	after, _ := os.Stat(p)
+	if !os.SameFile(before, after) || after.Mode() != before.Mode() {
+		t.Errorf("file replaced: mode %v -> %v, same inode %v", before.Mode(), after.Mode(), os.SameFile(before, after))
+	}
+	bs, as := before.Sys().(*syscall.Stat_t), after.Sys().(*syscall.Stat_t)
+	if bs.Uid != as.Uid || bs.Gid != as.Gid {
+		t.Errorf("owner %d:%d -> %d:%d", bs.Uid, bs.Gid, as.Uid, as.Gid)
+	}
+}
+
+// localExec runs commands with the local /bin/sh.
+type localExec struct{}
+
+func (localExec) Exec(ctx context.Context, cmd string, stdin io.Reader, stdout io.Writer) error {
+	c := exec.CommandContext(ctx, "/bin/sh", "-c", cmd)
+	var stderr bytes.Buffer
+	c.Stdin, c.Stdout, c.Stderr = stdin, stdout, &stderr
+	if err := c.Run(); err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	return nil
 }

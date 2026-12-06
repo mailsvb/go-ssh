@@ -25,6 +25,9 @@ type Info struct {
 	IsDir  bool
 	Size   int64
 	Mode   os.FileMode // permission bits, 0 if unknown
+	// UID and GID are the numeric owner and group when HasOwner is set.
+	UID, GID int
+	HasOwner bool
 }
 
 // RemoteFS is the server's file system as far as transfers need it.
@@ -41,6 +44,8 @@ type RemoteFS interface {
 	Remove(ctx context.Context, p string) error
 	// Chmod sets permission bits; implementations may ignore it.
 	Chmod(ctx context.Context, p string, mode os.FileMode) error
+	// Chown sets the numeric owner and group.
+	Chown(ctx context.Context, p string, uid, gid int) error
 	// Method names the transport, "sftp" or "shell".
 	Method() string
 }
@@ -91,7 +96,18 @@ const cleanupTimeout = 10 * time.Second
 // data goes to a part file next to dst, which replaces dst once complete;
 // on failure or cancellation the part file is removed. An existing dst keeps
 // its permission bits.
-func Upload(ctx context.Context, fs RemoteFS, src io.Reader, size int64, dst string, prog *Progress) (err error) {
+func Upload(ctx context.Context, fs RemoteFS, src io.Reader, size int64, dst string, prog *Progress) error {
+	return upload(ctx, fs, src, size, dst, prog, false)
+}
+
+// UploadKeepOwner is Upload for a transport working as root: an existing
+// dst also keeps its owner and group, and a new file gets the owner and
+// group of its folder instead of root's. Both are best effort.
+func UploadKeepOwner(ctx context.Context, fs RemoteFS, src io.Reader, size int64, dst string, prog *Progress) error {
+	return upload(ctx, fs, src, size, dst, prog, true)
+}
+
+func upload(ctx context.Context, fs RemoteFS, src io.Reader, size int64, dst string, prog *Progress, keepOwner bool) (err error) {
 	dir, name := path.Split(dst)
 	part := path.Join(dir, PartName(name))
 	prev, _ := fs.Stat(ctx, dst)
@@ -123,6 +139,16 @@ func Upload(ctx context.Context, fs RemoteFS, src io.Reader, size int64, dst str
 	}
 	if err != nil {
 		return err
+	}
+	if keepOwner {
+		owner := prev
+		if !prev.Exists {
+			owner, _ = fs.Stat(ctx, path.Clean(dir))
+		}
+		if owner.HasOwner {
+			// Before Chmod: chown may clear setuid and setgid bits.
+			_ = fs.Chown(ctx, part, owner.UID, owner.GID) // best effort
+		}
 	}
 	if prev.Exists && prev.Mode != 0 {
 		_ = fs.Chmod(ctx, part, prev.Mode) // best effort

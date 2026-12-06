@@ -1,4 +1,4 @@
-package remotefs
+package conn
 
 import (
 	"context"
@@ -8,6 +8,8 @@ import (
 	"io"
 	"strings"
 	"sync"
+
+	"go-ssh/internal/remotefs"
 )
 
 // Errors returned by Sudo.
@@ -44,9 +46,9 @@ func (e *SudoError) Unwrap() error { return e.Kind }
 const sudoWrapper = `while IFS= read -r l; do [ "$l" = "$1" ] && exec /bin/sh -c "$2"; done; echo "gossh: input marker missing" >&2; exit 97`
 
 // Sudo runs commands as root through sudo, on hidden sessions of the login
-// user. It implements Execer. It is safe for concurrent use.
+// user. It implements remotefs.Execer. It is safe for concurrent use.
 type Sudo struct {
-	ex Execer
+	ex remotefs.Execer
 
 	mu     sync.Mutex
 	ready  bool
@@ -55,7 +57,7 @@ type Sudo struct {
 }
 
 // NewSudo returns a Sudo that is not unlocked yet.
-func NewSudo(ex Execer) *Sudo { return &Sudo{ex: ex} }
+func NewSudo(ex remotefs.Execer) *Sudo { return &Sudo{ex: ex} }
 
 // Ready reports whether Unlock succeeded and sudo has not refused since.
 func (s *Sudo) Ready() bool {
@@ -94,15 +96,40 @@ func (s *Sudo) Unlock(ctx context.Context, pw string) error {
 // refusal by sudo is returned as a *SudoError and locks s again when the
 // password no longer works.
 func (s *Sudo) Exec(ctx context.Context, cmd string, stdin io.Reader, stdout io.Writer) error {
+	w, err := s.wrap(cmd)
+	if err != nil {
+		return err
+	}
+	in := io.Reader(strings.NewReader(w.prefix))
+	if stdin != nil {
+		in = io.MultiReader(in, stdin)
+	}
+	err = s.ex.Exec(ctx, w.line, in, stdout)
+	if err == nil {
+		return nil
+	}
+	return s.failed(ctx, w, err)
+}
+
+// wrapped is a command prepared to run through sudo: run line as the login
+// user and send prefix on its stdin before the command's own input.
+type wrapped struct {
+	line, prefix string
+	nopass       bool
+	pw           string // the credentials it was made with
+}
+
+// wrap prepares cmd for running as root.
+func (s *Sudo) wrap(cmd string) (wrapped, error) {
 	s.mu.Lock()
 	ready, nopass, pw := s.ready, s.nopass, s.pw
 	s.mu.Unlock()
 	if !ready {
-		return &SudoError{Kind: ErrSudoPassword, Msg: "sudo is locked"}
+		return wrapped{}, &SudoError{Kind: ErrSudoPassword, Msg: "sudo is locked"}
 	}
 	tok, err := sudoToken()
 	if err != nil {
-		return err
+		return wrapped{}, err
 	}
 	prefix := tok + "\n"
 	opts := "-n"
@@ -110,20 +137,19 @@ func (s *Sudo) Exec(ctx context.Context, cmd string, stdin io.Reader, stdout io.
 		prefix = pw + "\n" + prefix
 		opts = "-S -p ''"
 	}
-	in := io.Reader(strings.NewReader(prefix))
-	if stdin != nil {
-		in = io.MultiReader(in, stdin)
-	}
-	line := "exec sudo " + opts + " -- /bin/sh -c " + ShellQuote(sudoWrapper) + " sh " + ShellQuote(tok) + " " + ShellQuote(cmd)
-	err = s.ex.Exec(ctx, line, in, stdout)
-	if err == nil {
-		return nil
-	}
+	line := "exec sudo " + opts + " -- /bin/sh -c " + remotefs.ShellQuote(sudoWrapper) + " sh " +
+		remotefs.ShellQuote(tok) + " " + remotefs.ShellQuote(cmd)
+	return wrapped{line: line, prefix: prefix, nopass: nopass, pw: pw}, nil
+}
+
+// failed classifies the error of a wrapped command and locks s when sudo
+// no longer takes the credentials w was made with.
+func (s *Sudo) failed(ctx context.Context, w wrapped, err error) error {
 	err = sudoError(ctx, err)
 	var se *SudoError
 	if errors.As(err, &se) && se.Kind == ErrSudoPassword {
 		s.mu.Lock()
-		if s.pw == pw && s.nopass == nopass {
+		if s.pw == w.pw && s.nopass == w.nopass {
 			s.ready = false
 		}
 		s.mu.Unlock()

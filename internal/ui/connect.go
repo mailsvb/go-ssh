@@ -9,6 +9,7 @@ import (
 	"gioui.org/font"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 
@@ -30,6 +31,8 @@ type connectForm struct {
 	key *sshkey.Key
 	// picking is set while the key file dialog is open.
 	picking bool
+	// scroll moves the card on screens too short for it.
+	scroll layout.List
 	// focus, if set, gets the keyboard focus on the next frame.
 	focus *widget.Editor
 }
@@ -226,17 +229,21 @@ func (a *App) layoutConnect(gtx layout.Context) layout.Dimensions {
 
 	paintBg(gtx, colBg)
 	defer f.saved.layoutScrim(gtx)
-	return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+	card := func(gtx layout.Context) layout.Dimensions {
+		margin, pad := gtx.Dp(32), unit.Dp(32)
+		if mobile {
+			margin, pad = gtx.Dp(16), 20
+		}
 		width := gtx.Dp(460)
-		if width > gtx.Constraints.Max.X-gtx.Dp(32) {
-			width = gtx.Constraints.Max.X - gtx.Dp(32)
+		if width > gtx.Constraints.Max.X-margin {
+			width = gtx.Constraints.Max.X - margin
 		}
 		gtx.Constraints.Min.X = width
 		gtx.Constraints.Max.X = width
 		gtx.Constraints.Min.Y = 0
 
 		m := op.Record(gtx.Ops)
-		dims := layout.UniformInset(32).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		dims := layout.UniformInset(pad).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return a.formContent(gtx, complete)
 		})
 		call := m.Stop()
@@ -245,7 +252,8 @@ func (a *App) layoutConnect(gtx layout.Context) layout.Dimensions {
 		strokeRRect(gtx, dims.Size, 18, 1, colBorder)
 		call.Add(gtx.Ops)
 		return dims
-	})
+	}
+	return centerOrScroll(gtx, &f.scroll, card)
 }
 
 func (a *App) formContent(gtx layout.Context, complete bool) layout.Dimensions {
@@ -373,7 +381,8 @@ func (a *App) formContent(gtx layout.Context, complete bool) layout.Dimensions {
 		})
 	}))
 
-	if a.cfgPath != "" {
+	// On phones the file sits in the app's sandbox, out of the user's reach.
+	if a.cfgPath != "" && !mobile {
 		children = append(children, vspace(14), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			l := label(th, 11, withAlpha(colMuted, 0xa0), a.cfgPath)
 			l.MaxLines = 1

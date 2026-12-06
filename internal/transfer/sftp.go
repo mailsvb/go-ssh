@@ -28,7 +28,11 @@ func (s SFTP) Stat(_ context.Context, p string) (Info, error) {
 			fi = t
 		}
 	}
-	return Info{Exists: true, IsDir: fi.IsDir(), Size: fi.Size(), Mode: fi.Mode().Perm()}, nil
+	info := Info{Exists: true, IsDir: fi.IsDir(), Size: fi.Size(), Mode: fi.Mode().Perm()}
+	if st, ok := fi.Sys().(*sftp.FileStat); ok {
+		info.UID, info.GID, info.HasOwner = int(st.UID), int(st.GID), true
+	}
+	return info, nil
 }
 
 func (s SFTP) Open(ctx context.Context, p string) (io.ReadCloser, int64, error) {
@@ -78,6 +82,10 @@ func (s SFTP) Remove(_ context.Context, p string) error {
 
 func (s SFTP) Chmod(_ context.Context, p string, mode os.FileMode) error {
 	return s.C.Chmod(p, mode)
+}
+
+func (s SFTP) Chown(_ context.Context, p string, uid, gid int) error {
+	return s.C.Chown(p, uid, gid)
 }
 
 // sftpFile keeps ReadFrom/WriteTo of *sftp.File visible to io.Copy, which

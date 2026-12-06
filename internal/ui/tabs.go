@@ -2,6 +2,7 @@ package ui
 
 import (
 	"image"
+	"image/color"
 	"slices"
 	"time"
 
@@ -106,7 +107,12 @@ func (a *App) layoutTabs(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Exact(image.Pt(h, h))
 			return a.layoutAddTab(gtx)
 		}),
-		layout.Flexed(1, a.layoutNotice),
+		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+			if mobile { // no room next to the tabs: a toast shows it
+				return layout.Dimensions{Size: gtx.Constraints.Min}
+			}
+			return a.layoutNotice(gtx)
+		}),
 	)
 	layout.Flex{}.Layout(gtx, children...)
 
@@ -216,25 +222,64 @@ func (a *App) layoutAddTab(gtx layout.Context) layout.Dimensions {
 	})
 }
 
-// layoutNotice shows the latest session message right-aligned until it
-// expires.
-func (a *App) layoutNotice(gtx layout.Context) layout.Dimensions {
+// liveNotice returns the session message to show and its colour, or ""
+// once it has expired.
+func (a *App) liveNotice(gtx layout.Context) (string, color.NRGBA) {
 	t := &a.tabs
 	if t.notice == "" {
-		return layout.Dimensions{Size: gtx.Constraints.Min}
+		return "", colMuted
 	}
 	if !gtx.Now.Before(t.noticeUntil) {
 		t.notice = ""
-		return layout.Dimensions{Size: gtx.Constraints.Min}
+		return "", colMuted
 	}
 	gtx.Execute(op.InvalidateCmd{At: t.noticeUntil})
-	c := colMuted
 	if t.noticeErr {
-		c = colDanger
+		return t.notice, colDanger
+	}
+	return t.notice, colMuted
+}
+
+// layoutToast shows the session message on phones, below the tab bar at
+// top, across the width. It takes no input, so taps reach what is below.
+func (a *App) layoutToast(gtx layout.Context, top int) {
+	msg, c := a.liveNotice(gtx)
+	if msg == "" {
+		return
+	}
+	if c == colMuted {
+		c = colText
+	}
+	m := gtx.Dp(8)
+	off := op.Offset(image.Pt(m, top+m)).Push(gtx.Ops)
+	tgtx := gtx
+	tgtx.Constraints = layout.Constraints{Max: image.Pt(max(0, gtx.Constraints.Max.X-2*m), gtx.Constraints.Max.Y)}
+	rec := op.Record(gtx.Ops)
+	dims := layout.Inset{Top: 8, Bottom: 8, Left: 12, Right: 12}.Layout(tgtx, func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		l := label(a.th, 13, c, msg)
+		l.MaxLines = 3
+		l.Truncator = "…"
+		return l.Layout(gtx)
+	})
+	body := rec.Stop()
+	shadow(gtx, dims.Size, 10)
+	fillRRect(gtx, dims.Size, 10, colSurface2)
+	strokeRRect(gtx, dims.Size, 10, 1, colBorder)
+	body.Add(gtx.Ops)
+	off.Pop()
+}
+
+// layoutNotice shows the latest session message right-aligned until it
+// expires.
+func (a *App) layoutNotice(gtx layout.Context) layout.Dimensions {
+	msg, c := a.liveNotice(gtx)
+	if msg == "" {
+		return layout.Dimensions{Size: gtx.Constraints.Min}
 	}
 	return layout.Inset{Left: 12, Right: 14}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.E.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			l := label(a.th, 12, c, t.notice)
+			l := label(a.th, 12, c, msg)
 			l.MaxLines = 1
 			l.Truncator = "…"
 			return l.Layout(gtx)

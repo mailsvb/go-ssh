@@ -58,6 +58,7 @@ type xferJob struct {
 	remote string    // upload: target folder; download: source path
 	ask    bool      // check the target for an existing file first
 	w      io.Writer // download: stream here instead of to local
+	root   bool      // runs as root: the panel was in a root shell when queued
 	batch  *xferBatch
 	// onEnd, if set, is called from the job goroutine with the outcome.
 	onEnd func(error)
@@ -78,24 +79,22 @@ type xferJob struct {
 type transfers struct {
 	app  *App
 	p    *filePanel
-	sess *transfer.Session
 	ctx  context.Context
 	jobs []*xferJob
 	busy bool
 }
 
-func newTransfers(a *App, p *filePanel, conn transfer.Conn) *transfers {
-	return &transfers{app: a, p: p, sess: transfer.NewSession(conn), ctx: p.ctx}
+func newTransfers(a *App, p *filePanel) *transfers {
+	return &transfers{app: a, p: p, ctx: p.ctx}
 }
 
-// stop cancels every job and closes the SFTP session.
+// stop cancels every job. The connection closes its SFTP sessions itself.
 func (t *transfers) stop() {
 	for _, j := range t.jobs {
 		if j.cancel != nil {
 			j.cancel()
 		}
 	}
-	go t.sess.Close()
 }
 
 // uploadPaths queues local files for upload into the remote folder dir.
@@ -133,6 +132,7 @@ func (t *transfers) download(src, dst string, ask bool, onEnd func(error)) {
 
 func (t *transfers) add(j *xferJob) {
 	j.prog = transfer.NewProgress()
+	j.root = t.p.useSudo()
 	j.ctx, j.cancel = context.WithCancel(t.ctx)
 	j.batch.left++
 	t.jobs = append(t.jobs, j)
@@ -168,7 +168,11 @@ func (t *transfers) run(j *xferJob) {
 }
 
 func (t *transfers) copy(j *xferJob) (skipped bool, err error) {
-	fs, err := t.sess.FS(j.ctx)
+	open := t.p.cn.FS
+	if j.root {
+		open = t.p.cn.Root().FS
+	}
+	fs, err := open(j.ctx)
 	if err != nil {
 		return false, err
 	}
@@ -202,6 +206,9 @@ func (t *transfers) copy(j *xferJob) (skipped bool, err error) {
 		size := int64(-1)
 		if fi, err := f.Stat(); err == nil {
 			size = fi.Size()
+		}
+		if j.root {
+			return false, transfer.UploadKeepOwner(j.ctx, fs, f, size, dst, j.prog)
 		}
 		return false, transfer.Upload(j.ctx, fs, f, size, dst, j.prog)
 	}
@@ -392,12 +399,24 @@ func (t *transfers) layoutJob(gtx layout.Context, th *material.Theme, j *xferJob
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						l := label(th, 12, colText, printable(j.name))
-						l.Font.Weight = font.Medium
-						l.MaxLines = 1
-						l.Truncator = "…"
-						l.WrapPolicy = text.WrapGraphemes
-						return l.Layout(gtx)
+						return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+							layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+								l := label(th, 12, colText, printable(j.name))
+								l.Font.Weight = font.Medium
+								l.MaxLines = 1
+								l.Truncator = "…"
+								l.WrapPolicy = text.WrapGraphemes
+								return l.Layout(gtx)
+							}),
+							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								if !j.root {
+									return layout.Dimensions{}
+								}
+								return layout.Inset{Left: 6}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									return rootChip(gtx, th)
+								})
+							}),
+						)
 					}),
 					vspace(3),
 					layout.Rigid(func(gtx layout.Context) layout.Dimensions {

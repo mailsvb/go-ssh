@@ -38,6 +38,10 @@ type hostKeyOverlay struct {
 	block  widget.Clickable
 	copied bool
 	done   bool
+	// shown is set after the first frame; scroll moves the card on short
+	// screens.
+	shown  bool
+	scroll layout.List
 }
 
 func newHostKeyOverlay(req sshclient.HostKeyRequest, reply chan<- bool) *hostKeyOverlay {
@@ -83,6 +87,11 @@ func (o *hostKeyOverlay) layout(gtx layout.Context, th *material.Theme) bool {
 	if o.done {
 		return true
 	}
+	if mobile && !o.shown {
+		// The keyboard of the form below would hide the buttons.
+		hideKeyboard(gtx)
+	}
+	o.shown = true
 
 	// Scrim that swallows clicks to the UI below.
 	paint.FillShape(gtx.Ops, colScrim, clip.Rect{Max: gtx.Constraints.Max}.Op())
@@ -90,7 +99,7 @@ func (o *hostKeyOverlay) layout(gtx layout.Context, th *material.Theme) bool {
 		return layout.Dimensions{Size: gtx.Constraints.Max}
 	})
 
-	layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+	centerOrScroll(gtx, &o.scroll, func(gtx layout.Context) layout.Dimensions {
 		width := min(gtx.Dp(640), gtx.Constraints.Max.X-gtx.Dp(32))
 		gtx.Constraints = layout.Exact(image.Pt(width, 0))
 		gtx.Constraints.Max.Y = 1 << 20
@@ -114,6 +123,7 @@ func (o *hostKeyOverlay) layout(gtx layout.Context, th *material.Theme) bool {
 
 func (o *hostKeyOverlay) content(gtx layout.Context, th *material.Theme) layout.Dimensions {
 	inf := o.req.Info
+	narrow := gtx.Constraints.Max.X < gtx.Dp(480)
 	accent := colAccent
 	icon := iconShield
 	title := "Verify host identity"
@@ -169,35 +179,38 @@ func (o *hostKeyOverlay) content(gtx layout.Context, th *material.Theme) layout.
 			vspace(22),
 		)
 	} else {
-		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{}.Layout(gtx,
-				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-						layout.Rigid(fieldLabel(th, "SHA256 fingerprint")),
-						vspace(8),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return fingerprintGrid(gtx, th, inf.Groups(4), colAccentHi)
-						}),
-						vspace(14),
-						layout.Rigid(fieldLabel(th, "MD5 (legacy)")),
-						vspace(6),
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							l := monoLabel(th, 12, colMuted, strings.TrimPrefix(inf.MD5, "MD5:"))
-							return l.Layout(gtx)
-						}),
-						vspace(14),
-						layout.Rigid(fieldLabel(th, "Check on the server with")),
-						vspace(6),
-						layout.Rigid(monoLabel(th, 12, colMuted, "ssh-keygen -lf /etc/ssh/ssh_host_"+keyFileHint(inf.Type)+"_key.pub").Layout),
-					)
-				}),
-				hspace(20),
+		details := func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(fieldLabel(th, "SHA256 fingerprint")),
+				vspace(8),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return surface(gtx, colBg, colBorder, 12, layout.UniformInset(12), func(gtx layout.Context) layout.Dimensions {
-						return randomArt(gtx, th, inf.RandomArt)
-					})
+					return fingerprintGrid(gtx, th, inf.Groups(4), colAccentHi)
 				}),
+				vspace(14),
+				layout.Rigid(fieldLabel(th, "MD5 (legacy)")),
+				vspace(6),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					l := monoLabel(th, 12, colMuted, strings.TrimPrefix(inf.MD5, "MD5:"))
+					return l.Layout(gtx)
+				}),
+				vspace(14),
+				layout.Rigid(fieldLabel(th, "Check on the server with")),
+				vspace(6),
+				layout.Rigid(monoLabel(th, 12, colMuted, "ssh-keygen -lf /etc/ssh/ssh_host_"+keyFileHint(inf.Type)+"_key.pub").Layout),
 			)
+		}
+		art := func(gtx layout.Context) layout.Dimensions {
+			return surface(gtx, colBg, colBorder, 12, layout.UniformInset(12), func(gtx layout.Context) layout.Dimensions {
+				return randomArt(gtx, th, inf.RandomArt)
+			})
+		}
+		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			if narrow {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(details), vspace(18), layout.Rigid(art))
+			}
+			return layout.Flex{}.Layout(gtx,
+				layout.Flexed(1, details), hspace(20), layout.Rigid(art))
 		}), vspace(26))
 	}
 
@@ -212,10 +225,10 @@ func (o *hostKeyOverlay) content(gtx layout.Context, th *material.Theme) layout.
 			acceptTxt, acceptKind = "Replace pinned key", btnDanger
 			rejectTxt, rejectKind = "Abort", btnPrimary
 		}
-		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return button(gtx, th, &o.copyFP, btnGhost, copyTxt)
-			}),
+		copyBtn := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return button(gtx, th, &o.copyFP, btnGhost, copyTxt)
+		})
+		answers := []layout.FlexChild{
 			layout.Flexed(1, layout.Spacer{}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return button(gtx, th, &o.reject, rejectKind, rejectTxt)
@@ -224,7 +237,17 @@ func (o *hostKeyOverlay) content(gtx layout.Context, th *material.Theme) layout.
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return button(gtx, th, &o.accept, acceptKind, acceptTxt)
 			}),
-		)
+		}
+		if narrow { // the answers on a row of their own, copy below
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx, answers...)
+				}),
+				vspace(10),
+				copyBtn,
+			)
+		}
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx, append([]layout.FlexChild{copyBtn}, answers...)...)
 	}))
 
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
@@ -244,7 +267,32 @@ func keyFileHint(t string) string {
 
 // fingerprintGrid lays out fingerprint chunks as monospace chips, six per row.
 func fingerprintGrid(gtx layout.Context, th *material.Theme, groups []string, c color.NRGBA) layout.Dimensions {
-	const perRow = 6
+	cell := func(gtx layout.Context, g string) layout.Dimensions {
+		return surface(gtx, colSurface2, colBorder, 7, layout.Inset{Top: 6, Bottom: 6, Left: 8, Right: 8},
+			func(gtx layout.Context) layout.Dimensions {
+				l := monoLabel(th, 16, c, fmt.Sprintf("%-4s", g))
+				l.Font = monoFontBold
+				return l.Layout(gtx)
+			})
+	}
+	if len(groups) == 0 {
+		return layout.Dimensions{}
+	}
+	// Up to 6 groups a row, fewer when the width is short (phones), with
+	// the rows filled evenly.
+	m := op.Record(gtx.Ops)
+	mgtx := gtx
+	mgtx.Constraints.Min = image.Point{}
+	cw := cell(mgtx, groups[0]).Size.X
+	m.Stop()
+	gap := gtx.Dp(6)
+	perRow := 6
+	if cw > 0 {
+		perRow = min(perRow, max(1, (gtx.Constraints.Max.X+gap)/(cw+gap)))
+	}
+	nRows := (len(groups) + perRow - 1) / perRow
+	perRow = (len(groups) + nRows - 1) / nRows
+
 	var rows []layout.FlexChild
 	for start := 0; start < len(groups); start += perRow {
 		end := min(start+perRow, len(groups))
@@ -259,12 +307,7 @@ func fingerprintGrid(gtx layout.Context, th *material.Theme, groups []string, c 
 					cells = append(cells, hspace(6))
 				}
 				cells = append(cells, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return surface(gtx, colSurface2, colBorder, 7, layout.Inset{Top: 6, Bottom: 6, Left: 8, Right: 8},
-						func(gtx layout.Context) layout.Dimensions {
-							l := monoLabel(th, 16, c, fmt.Sprintf("%-4s", g))
-							l.Font = monoFontBold
-							return l.Layout(gtx)
-						})
+					return cell(gtx, g)
 				}))
 			}
 			return layout.Flex{}.Layout(gtx, cells...)

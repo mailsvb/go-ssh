@@ -43,7 +43,7 @@ type loginInfo struct {
 // the server must offer it, and the user's authorized_keys must be
 // writable.
 func (tv *terminalView) startKeyCheck() {
-	if !tv.client.OffersPublicKey() {
+	if !tv.cn.OffersPublicKey() {
 		tv.keyLogin = keyUnsupported
 		return
 	}
@@ -51,7 +51,7 @@ func (tv *terminalView) startKeyCheck() {
 	go func() {
 		ctx, cancel := context.WithTimeout(tv.ctx, keyCheckTimeout)
 		defer cancel()
-		err := keylogin.Probe(ctx, tv.client)
+		err := keylogin.Probe(ctx, tv.cn)
 		tv.app.post(func() {
 			if tv.keyLogin != keyChecking {
 				return
@@ -74,12 +74,12 @@ func (a *App) setupKeyLogin(tv *terminalView) {
 	}
 	tv.keyLogin = keySettingUp
 	l := tv.login
-	hk := tv.client.HostKey
+	hk := tv.cn.Info().HostKey
 	comment := keyComment(time.Now())
 	go func() {
 		ctx, cancel := context.WithTimeout(tv.ctx, keySetupTimeout)
 		defer cancel()
-		privateKey, line, err := installKey(ctx, tv.client, l, hk, comment)
+		privateKey, line, err := installKey(ctx, tv.cn, l, hk, comment)
 		a.post(func() {
 			if tv.ctx.Err() != nil {
 				return // the session was closed meanwhile
@@ -105,7 +105,7 @@ func (a *App) setupKeyLogin(tv *terminalView) {
 				go func() {
 					ctx, cancel := context.WithTimeout(tv.ctx, keyCheckTimeout)
 					defer cancel()
-					keylogin.Remove(ctx, tv.client, line)
+					keylogin.Remove(ctx, tv.cn, line)
 				}()
 				return
 			}
@@ -119,7 +119,7 @@ func (a *App) setupKeyLogin(tv *terminalView) {
 // tries a key login on a new connection. If that fails, the key is removed
 // again. It returns the private key in OpenSSH form and the authorized_keys
 // line.
-func installKey(ctx context.Context, c *sshclient.Client, l loginInfo, hk config.HostKey, comment string) ([]byte, string, error) {
+func installKey(ctx context.Context, c keylogin.Execer, l loginInfo, hk config.HostKey, comment string) ([]byte, string, error) {
 	signer, privateKey, line, err := sshkey.Generate(comment)
 	if err != nil {
 		return nil, "", fmt.Errorf("cannot create a key: %w", err)

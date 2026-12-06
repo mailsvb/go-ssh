@@ -23,12 +23,16 @@ v1 features:
 
 ## Build
 
-Targets: macOS arm64 and Windows x86_64.
+Targets: macOS arm64 and Windows x86_64, plus iOS and Android (untested on
+devices yet, see [Phones and tablets](#phones-and-tablets)).
 
 ```bash
 make mac       # dist/go-ssh-darwin-arm64
 make mac-app   # dist/go-ssh.app (bundle around the arm64 binary)
 make windows   # dist/go-ssh-windows-amd64.exe (cross-compiles from macOS)
+make ios-sim   # dist/ios-sim/go-ssh.app for the iOS Simulator (Apple Silicon)
+make ios       # dist/go-ssh.ipa (needs signing identity + provisioning profile)
+make android   # dist/go-ssh.apk (needs ANDROID_HOME with an NDK)
 make test
 make run
 ```
@@ -44,6 +48,7 @@ Lookup order:
 2. otherwise the user config dir:
    - macOS: `~/Library/Application Support/go-ssh/config.yaml`
    - Windows: `%AppData%\go-ssh\config.yaml`
+   - iOS and Android: inside the app's own storage
 
 The file is created on the first stored connection with permissions `0600`.
 
@@ -139,6 +144,21 @@ the selection.
 
 Option (macOS) and AltGr (Windows) compose characters as usual; dead keys work.
 
+## Phones and tablets
+
+On iOS and Android:
+
+- Tap the terminal to bring up the keyboard. A key bar above it adds Esc,
+  Tab, Ctrl, arrows, `| ~ / -`, PgUp/PgDn and Paste. Ctrl stays on for the
+  next key or letter (Ctrl, then `c` sends Ctrl+C).
+- Drag a finger over the terminal to scroll back; hold a finger on a row to
+  select it and get the **Copy selected** menu.
+- Hold a finger on a tab for its menu.
+- The files panel covers the terminal on narrow screens; close it to get
+  back. Upload, download, key files and saved history go through the system
+  file picker, one file at a time. There is no drag and drop.
+- iOS suspends apps in the background, which ends their SSH sessions.
+
 ## Tabs
 
 Once a session is open, a tab bar runs along the top of the window. Each tab
@@ -225,6 +245,12 @@ Files are written to a temporary `.name.gossh-part` file first and renamed
 when complete, so a cancelled transfer leaves nothing behind. Replacing a
 file keeps its permissions.
 
+All hidden sessions of a tab (Files panel checks, SFTP, editors, transfers)
+share one connection with the terminal. go-ssh keeps at most 8 of them open
+at once, below OpenSSH's default limit of 10 sessions per connection
+(`MaxSessions`). If a server allows fewer, go-ssh notices the refusal,
+lowers its own limit and waits for a free session instead of failing.
+
 ### Editing files
 
 Files you may write show a pencil button. It opens text files up to 1 MB
@@ -238,9 +264,21 @@ opened, go-ssh asks before overwriting it.
 
 When the terminal is in a root shell you started (`sudo su`, `sudo -i`,
 `sudo -s`, `su -`), the panel notices it and works as root through `sudo`
-in its hidden sessions. It follows the root shell's directory, and every
-file there can be edited. The panel header and the editor show a **root**
-badge.
+in its hidden sessions. It follows the root shell's directory, every file
+there can be edited, and uploads and downloads run as root too. The panel
+header, the editor and root transfers show a **root** badge.
+
+A hidden session cannot share the terminal's root rights: every SSH
+session starts as the login user. So go-ssh becomes root on its own, with
+`sudo`:
+
+- It starts the server's `sftp-server` through `sudo` once and uses that
+  root SFTP session for listing, editing and transfers. The program is
+  taken from the `Subsystem sftp` line of `/etc/ssh/sshd_config` (and
+  `sshd_config.d`), or from the usual places (`/usr/lib/openssh`,
+  `/usr/libexec/openssh`, `/usr/lib/ssh`, `/usr/libexec`, …).
+- Without an `sftp-server` program (for example `internal-sftp` only), it
+  falls back to shell commands through `sudo` for each action.
 
 - go-ssh first tries `sudo -n` (no password), then the password you logged
   in with. If neither works, the panel asks for the sudo password. It is
@@ -252,8 +290,14 @@ badge.
   everything up to the marker. So the password can never end up in a file,
   even when `sudo` had cached credentials and did not read it.
 - Once you `exit` the root shell, the panel goes back to the login user.
-- While the panel is open in a root shell, its 2-second directory check runs
-  through `sudo`, and each check shows up in the server's auth log.
+- On Linux with root SFTP, the 2-second directory check needs no `sudo`:
+  the root shell is found as the login user, and its directory is read
+  from `/proc` over the root SFTP session. So `sudo` shows up in the
+  server's auth log once, when root access starts. On other servers (macOS,
+  BSD) or with the shell fallback, each check runs through `sudo` and shows
+  up in the auth log.
+- Uploading as root keeps the owner and group of a file you replace; a new
+  file gets the owner and group of its folder, not root's.
 - A short `sudo command` (not a shell) does not switch the panel to root.
 
 ## Layout
@@ -261,11 +305,15 @@ badge.
 ```
 main.go                 window setup (starts maximized)
 internal/config         config.yaml load/save/path resolution
+internal/conn           one connection's services: shell, exec, file access,
+                        root through sudo (root SFTP), channel budget
 internal/hostkey        fingerprints and randomart
 internal/keylogin       key login check, add/remove keys in authorized_keys
-internal/native         native dialogs and file drag & drop (macOS, Windows)
+internal/native         native dialogs and file drag & drop (macOS, Windows),
+                        document pickers (iOS, Android)
 internal/remotefs       shell cwd detection and directory listing (files panel)
-internal/sshclient      dial, auth, host key callback, PTY shell
+internal/sshclient      dial, auth, host key callback, PTY shell, pipes
+internal/sshclient/sshtest  in-process SSH server for tests
 internal/sshkey         private keys: pasted OpenSSH text, key files, PuTTY .ppk
 internal/transfer       upload/download over SFTP, with a shell fallback
 internal/term           VT emulator wrapper (vt10x) + color palette
@@ -279,8 +327,6 @@ No scrollback (selection covers the visible screen only).
 Files panel:
 
 - Only regular files can be transferred, not folders.
-- Uploads and downloads run as the SSH login user, also in a root shell.
-  Only listing and editing work as root.
 - Drag & drop needs macOS or Windows. Drag-out on Windows is built but has
   not been tested on a real machine yet.
 - It needs `/bin/sh` and either `/proc` or `lsof` on the server. Otherwise it

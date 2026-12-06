@@ -91,6 +91,7 @@ type Result struct {
 	Source    Source
 	PID       int
 	Root      bool // the terminal is in a root shell the (non-root) login user started
+	RPID      int  // that root shell's process, when Root
 	Listed    bool // Entries is valid (ModeList and the directory was readable)
 	Entries   []Entry
 	Truncated bool
@@ -187,6 +188,8 @@ func parse(r io.Reader, onDir func(Result)) (Result, error) {
 			res.Source = Source(val)
 		case "@root":
 			res.Root = val == "1"
+		case "@rpid":
+			res.RPID, _ = strconv.Atoi(val)
 		case "@home":
 			res.Home = val
 		case "@cwd":

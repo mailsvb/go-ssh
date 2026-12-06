@@ -2,7 +2,7 @@
 # so $PPID is the server's per-connection process and the interactive shell
 # is our sibling. Go prepends GOSSH_PID, GOSSH_HINT, GOSSH_MODE, GOSSH_MAX.
 #
-# It may also run as root through sudo (see sudo.go); then sudo sits between
+# It may also run as root through sudo (see internal/conn/sudo.go); then sudo sits between
 # this script and the per-connection process.
 #
 # Output: header lines "@key value", then in list mode "@ls" followed by one
@@ -104,7 +104,7 @@ if [ -n "$fg" ] && [ "$fg" != "$sp" ] && [ "$me" != 0 ]; then
 			}
 		}')
 fi
-[ -n "$rsh" ] && printf '@root 1\n'
+[ -n "$rsh" ] && printf '@root 1\n@rpid %s\n' "$rsh"
 
 dir=
 src=

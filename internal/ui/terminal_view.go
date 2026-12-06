@@ -31,6 +31,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/image/math/fixed"
 
+	"go-ssh/internal/conn"
 	"go-ssh/internal/sshclient"
 	"go-ssh/internal/term"
 )
@@ -46,13 +47,13 @@ const (
 
 // terminalView renders a remote shell and forwards keyboard input to it.
 type terminalView struct {
-	app    *App
-	label  string // user@host:port, for messages and the window title
-	client *sshclient.Client
-	shell  *sshclient.Shell
-	term   *term.Terminal
-	input  chan []byte
-	snap   term.Snapshot
+	app   *App
+	label string // user@host:port, for messages and the window title
+	cn    *conn.Conn
+	shell *sshclient.Shell
+	term  *term.Terminal
+	input chan []byte
+	snap  term.Snapshot
 
 	// Cell metrics in pixels, recomputed when the display scale changes.
 	metricsScale float32
@@ -96,6 +97,19 @@ type terminalView struct {
 	lastHist  int
 	bar       scrollbar
 
+	// Touch input: a finger drag scrolls the history, a long press selects
+	// the row under the finger.
+	touchDown  bool
+	touchMoved bool
+	touchAt    time.Time
+	touchStart f32.Point
+	touchLast  f32.Point
+
+	// Keys the on-screen keyboard lacks; nil on desktops.
+	keys *keyBar
+	// panelFull is the file panel's full state as last seen.
+	panelFull bool
+
 	// Review window for multi-line pastes; nil when closed.
 	review *pasteOverlay
 	// Editor for a remote text file; nil when closed.
@@ -111,6 +125,9 @@ type terminalView struct {
 	tabBtn     widget.Clickable
 	tabClose   widget.Clickable
 	tabMenuTag byte
+	// A finger held on the tab since tabTouchAt opens its menu.
+	tabTouchAt  time.Time
+	tabTouchPos f32.Point
 
 	// ctx is cancelled when the session is closed; it bounds background work
 	// such as the key login check.
@@ -122,19 +139,22 @@ type terminalView struct {
 	keyLogin keyState
 }
 
-func newTerminalView(a *App, c *sshclient.Client, label string, login loginInfo) *terminalView {
+func newTerminalView(a *App, cn *conn.Conn, label string, login loginInfo) *terminalView {
 	ctx, cancel := context.WithCancel(context.Background())
 	tv := &terminalView{
 		ctx:     ctx,
 		cancel:  cancel,
 		app:     a,
 		label:   label,
-		client:  c,
+		cn:      cn,
 		login:   login,
 		input:   make(chan []byte, inputQueueCap),
 		compose: key.Range{Start: -1, End: -1},
 	}
-	tv.files = newFilePanel(a, c, login.user, login.password)
+	tv.files = newFilePanel(a, cn)
+	if mobile {
+		tv.keys = newKeyBar()
+	}
 	tv.files.onEdit = tv.openEditor
 	// Emulator replies (e.g. cursor position reports) go back to the host.
 	tv.term = term.New(writerFunc(func(p []byte) (int, error) {
@@ -170,9 +190,9 @@ func (tv *terminalView) start(cols, rows int) {
 			tv.app.w.Invalidate()
 			return len(p), nil
 		})
-		sh, err := tv.client.StartShell(cols, rows, out)
+		sh, err := tv.cn.Shell(cols, rows, out)
 		if err != nil {
-			tv.client.Close()
+			tv.cn.Close()
 			tv.app.post(func() { tv.app.endSession(tv, "Could not start shell: "+err.Error(), true) })
 			return
 		}
@@ -205,7 +225,7 @@ func (tv *terminalView) start(cols, rows int) {
 		default:
 			msg, isErr = "Session to "+tv.label+" ended: "+err.Error(), true
 		}
-		tv.client.Close()
+		tv.cn.Close()
 		tv.app.post(func() { tv.app.endSession(tv, msg, isErr) })
 	}()
 }
@@ -218,7 +238,7 @@ func (tv *terminalView) close() {
 	if tv.shell != nil {
 		tv.shell.Close()
 	}
-	tv.client.Close()
+	tv.cn.Close()
 }
 
 func (tv *terminalView) measure(gtx layout.Context, th *material.Theme) {
@@ -251,13 +271,32 @@ func (tv *terminalView) layout(gtx layout.Context, th *material.Theme) layout.Di
 	tv.handleEvents(gtx)
 
 	size := gtx.Constraints.Max
-	if tv.files.update(gtx) {
+	if tv.files.update(gtx) && !tv.files.full {
 		tv.requestFocus(gtx)
 	}
 	// The side panel (or its rail) takes the right edge; the terminal gets
 	// the rest and reflows like on a window resize.
 	sideW := tv.files.width(gtx, size.X)
 	termSize := image.Pt(size.X-sideW, size.Y)
+	if tv.files.full != tv.panelFull {
+		// The keyboard would cover the file list; it comes back with the
+		// terminal.
+		tv.panelFull = tv.files.full
+		if tv.panelFull {
+			gtx.Execute(key.FocusCmd{})
+			gtx.Execute(key.SoftKeyboardCmd{Show: false})
+		} else {
+			tv.focusTries = 0
+		}
+	}
+	barH := 0
+	if tv.keys != nil {
+		for _, k := range tv.keys.update(gtx) {
+			tv.pressBarKey(gtx, k)
+		}
+		barH = gtx.Dp(keyBarH)
+		termSize.Y = max(termSize.Y-barH, 0)
+	}
 	pal := tv.term.Palette
 	paint.FillShape(gtx.Ops, pal.BG, clip.Rect{Max: termSize}.Op())
 
@@ -265,7 +304,7 @@ func (tv *terminalView) layout(gtx layout.Context, th *material.Theme) layout.Di
 	area := clip.Rect{Max: termSize}.Push(gtx.Ops)
 	event.Op(gtx.Ops, tv)
 	pointer.CursorText.Add(gtx.Ops)
-	key.InputHintOp{Tag: tv, Hint: key.HintAny}.Add(gtx.Ops)
+	key.InputHintOp{Tag: tv, Hint: termInputHint}.Add(gtx.Ops)
 	area.Pop()
 	// The history scrollbar takes the right edge of the terminal area.
 	barW := gtx.Dp(scrollbarWidth)
@@ -274,7 +313,7 @@ func (tv *terminalView) layout(gtx layout.Context, th *material.Theme) layout.Di
 	// The terminal is the only input target on this screen: take focus as
 	// soon as the handler exists, retrying for a few frames if needed.
 	tv.focused = gtx.Focused(tv)
-	if !tv.focused && tv.focusTries < 10 && !tv.modal() && !tv.app.tabMenu.open {
+	if !tv.focused && tv.focusTries < 10 && !tv.modal() && !tv.app.tabMenu.open && !tv.files.full {
 		tv.focusTries++
 		tv.requestFocus(gtx)
 		gtx.Execute(op.InvalidateCmd{})
@@ -283,7 +322,10 @@ func (tv *terminalView) layout(gtx layout.Context, th *material.Theme) layout.Di
 	pad := gtx.Dp(termPadding)
 	cols := max(int(float32(termSize.X-2*pad-barW)/tv.adv), 10)
 	rows := max((termSize.Y-2*pad)/tv.cellH, 4)
-	if cols != tv.cols || rows != tv.rows {
+	// A panel covering the session leaves no room: keep the last size
+	// rather than reflow the shell to a sliver.
+	covered := termSize.X <= 2*pad+barW || termSize.Y <= 2*pad
+	if !covered && (cols != tv.cols || rows != tv.rows) {
 		tv.cols, tv.rows = cols, rows
 		tv.clearSelection()
 		tv.term.Resize(cols, rows)
@@ -296,6 +338,7 @@ func (tv *terminalView) layout(gtx layout.Context, th *material.Theme) layout.Di
 	}
 
 	tv.term.Snapshot(&tv.snap, tv.scroll)
+	tv.checkLongPress(gtx)
 	if d := tv.snap.HistoryLines - tv.lastHist; d > 0 && tv.scroll > 0 {
 		// Keep the lines being read in place while output arrives.
 		tv.scroll += d
@@ -308,6 +351,13 @@ func (tv *terminalView) layout(gtx layout.Context, th *material.Theme) layout.Di
 	tv.drawSelection(gtx)
 	off.Pop()
 	tv.layoutScrollbar(gtx, barRect)
+	if tv.keys != nil && termSize.X > 0 {
+		koff := op.Offset(image.Pt(0, termSize.Y)).Push(gtx.Ops)
+		kgtx := gtx
+		kgtx.Constraints = layout.Exact(image.Pt(termSize.X, barH))
+		tv.keys.layout(kgtx, th)
+		koff.Pop()
+	}
 
 	poff := op.Offset(image.Pt(termSize.X, 0)).Push(gtx.Ops)
 	pgtx := gtx
@@ -408,6 +458,12 @@ func (tv *terminalView) handleScroll(dy float32) {
 	}
 	tv.scrollRem += dy / float32(tv.cellH)
 	lines := int(tv.scrollRem)
+	if lines == 0 {
+		// Less than a row so far: keep it for the next step. setScroll
+		// would drop it at the bottom of the history, so a finger moving
+		// a few pixels per event would never scroll.
+		return
+	}
 	tv.scrollRem -= float32(lines)
 	tv.setScroll(tv.scroll - lines)
 }
@@ -525,6 +581,10 @@ func addsToSelection(m key.Modifiers, goos string) bool {
 // range, double-click for a row's text, triple-click for it with its
 // indentation, Ctrl/Cmd to add) and paste with the secondary button.
 func (tv *terminalView) handlePointer(gtx layout.Context, e pointer.Event) {
+	if e.Source == pointer.Touch {
+		tv.handleTouch(gtx, e)
+		return
+	}
 	switch e.Kind {
 	case pointer.Press:
 		tv.requestFocus(gtx)
@@ -776,20 +836,15 @@ func (tv *terminalView) handleEvents(gtx layout.Context) {
 			if e.State == key.Press && tv.scrollKey(e) {
 				continue
 			}
+			if e.State == key.Press && tv.takeCtrl() {
+				e.Modifiers |= key.ModCtrl
+			}
 			act := translateKey(e, tv.snap.AppCursor, runtime.GOOS)
 			if act.Paste && !tv.modal() {
 				tv.clearSelection()
 				gtx.Execute(clipboard.ReadCmd{Tag: tv})
 			}
-			if len(act.Bytes) > 0 {
-				tv.clearSelection()
-				tv.setScroll(0)
-				tv.send(act.Bytes)
-				tv.lastActive = gtx.Now
-				if bytes.IndexByte(act.Bytes, '\r') >= 0 {
-					tv.files.noteEnter(gtx.Now)
-				}
-			}
+			tv.typeBytes(gtx, act.Bytes)
 		case key.EditEvent:
 			tv.applyEdit(e)
 		case key.CompositionEvent:
@@ -841,11 +896,13 @@ func (tv *terminalView) applyEdit(e key.EditEvent) {
 func (tv *terminalView) flushIME(gtx layout.Context) {
 	composing := tv.compose.Start >= 0 && tv.compose.Start != tv.compose.End
 	if !composing && len(tv.doc) > 0 {
-		tv.clearSelection()
-		tv.setScroll(0)
-		tv.send(sanitizeText(string(tv.doc)))
+		txt := string(tv.doc)
 		tv.doc = tv.doc[:0]
-		tv.lastActive = gtx.Now
+		b := imeBytes(txt)
+		if tv.takeCtrl() {
+			b = ctrlBytes(string(b))
+		}
+		tv.typeBytes(gtx, b)
 	}
 	n := len(tv.doc)
 	caret := f32.Pt(float32(tv.colX(tv.snap.CursorX)), float32((tv.snap.CursorY+1)*tv.cellH))

@@ -1,6 +1,7 @@
 // Package native holds the platform code Gio does not provide: file
 // dialogs and drag and drop of files to and from the window. macOS uses
-// cgo and AppKit, Windows pure Go syscalls and COM.
+// cgo and AppKit, Windows pure Go syscalls and COM, iOS and Android the
+// system document pickers through gioui.org/x/explorer.
 package native
 
 import (
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"gioui.org/app"
 	"gioui.org/io/event"
 )
 
@@ -23,16 +25,23 @@ var ErrUnsupported = errors.New("not supported on this platform")
 // window event to Event, so it learns the native window handle.
 type Host struct {
 	mu     sync.Mutex
+	win    *app.Window
 	handle uintptr // NSView on macOS, HWND on Windows; 0 until known
 	drop   DropHandler
 	plat   platform
 }
 
-// New returns a Host; it is inert until the window's view event arrives.
-func New() *Host { return &Host{} }
+// New returns the Host for w; it is inert until the window's view event
+// arrives.
+func New(w *app.Window) *Host {
+	h := &Host{win: w}
+	h.platformInit()
+	return h
+}
 
 // Event looks for the window's native view event.
 func (h *Host) Event(e event.Event) {
+	h.platformEvent(e)
 	if v, ok := viewHandle(e); ok {
 		h.mu.Lock()
 		changed := v != h.handle
@@ -81,6 +90,14 @@ func sshDir() string {
 // it off the UI goroutine.
 func (h *Host) SaveFile(title, name string) (string, error) {
 	return h.saveFile(title, name)
+}
+
+// FinishSave must be called once the file at a path SaveFile returned is
+// written, with the error of writing it. On desktops it does nothing. On
+// mobile, where SaveFile returns a scratch file, it asks where to export
+// it, copies it there and removes the scratch file; it blocks.
+func (h *Host) FinishSave(path string, err error) error {
+	return h.finishSave(path, err)
 }
 
 // DropHandler receives files dragged over the window from other apps.

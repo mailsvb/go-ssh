@@ -13,6 +13,7 @@ import (
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 
+	"go-ssh/internal/conn"
 	"go-ssh/internal/remotefs"
 	"go-ssh/internal/transfer"
 )
@@ -21,11 +22,12 @@ import (
 // a root shell the login user started ("sudo su", "sudo -i" …), probes and
 // newly opened editors run as root through sudo, once it is unlocked.
 type sudoPanel struct {
-	sudo    *remotefs.Sudo
+	sudo    *conn.Root
 	user    string // login user, named in the password prompt
 	loginPw string // login password, tried first; "" after a key login
 
 	root      bool   // the terminal is in a root shell
+	noFast    bool   // root SFTP cannot follow the root shell; probe through sudo
 	busy      bool   // an unlock is running
 	ask       bool   // show the password form
 	dismissed bool   // "Not now" until the terminal leaves the root shell
@@ -38,7 +40,7 @@ type sudoPanel struct {
 	formTag   byte // presses on the form keep the keyboard
 }
 
-func (s *sudoPanel) init(sudo *remotefs.Sudo, user, loginPw string) {
+func (s *sudoPanel) init(sudo *conn.Root, user, loginPw string) {
 	s.sudo, s.user, s.loginPw = sudo, user, loginPw
 	s.pw.SingleLine = true
 	s.pw.Submit = true
@@ -55,10 +57,9 @@ func (p *filePanel) useSudo() bool { return p.su.root && p.su.sudo.Ready() }
 // bits.
 func (p *filePanel) editorFS() (open func(context.Context) (transfer.RemoteFS, error), asRoot bool) {
 	if !p.useSudo() {
-		return p.xfers.sess.FS, false
+		return p.cn.FS, false
 	}
-	fs := transfer.Shell{Ex: p.su.sudo}
-	return func(context.Context) (transfer.RemoteFS, error) { return fs, nil }, true
+	return p.su.sudo.FS, true
 }
 
 // setRoot follows the terminal into and out of a root shell.
@@ -89,7 +90,7 @@ func (p *filePanel) unlock(pw string, auto bool) {
 		if auto || pw == "" {
 			err = s.sudo.Unlock(ctx, "")
 		}
-		if pw != "" && (!auto || errors.Is(err, remotefs.ErrSudoPassword)) {
+		if pw != "" && (!auto || errors.Is(err, conn.ErrSudoPassword)) {
 			err = s.sudo.Unlock(ctx, pw)
 		}
 		p.app.post(func() {
@@ -99,12 +100,12 @@ func (p *filePanel) unlock(pw string, auto bool) {
 			}
 			switch {
 			case err == nil:
-				s.ask, s.err = false, ""
+				s.ask, s.err, s.noFast = false, "", false
 				s.pw.SetText("")
 				if s.root && p.open {
 					p.refresh(remotefs.ModeList)
 				}
-			case errors.Is(err, remotefs.ErrSudoPassword):
+			case errors.Is(err, conn.ErrSudoPassword):
 				s.ask = !s.dismissed
 				s.err = ""
 				if auto && pw != "" {
@@ -124,7 +125,8 @@ func (p *filePanel) unlock(pw string, auto bool) {
 func (p *filePanel) sudoFailed(err error) {
 	s := &p.su
 	s.sudo.Lock()
-	if errors.Is(err, remotefs.ErrSudoPassword) {
+	s.noFast = false
+	if errors.Is(err, conn.ErrSudoPassword) {
 		s.ask = !s.dismissed
 		s.err = "sudo no longer accepts the password."
 		return
@@ -134,12 +136,12 @@ func (p *filePanel) sudoFailed(err error) {
 
 func describeSudo(err error) string {
 	switch {
-	case errors.Is(err, remotefs.ErrSudoDenied):
+	case errors.Is(err, conn.ErrSudoDenied):
 		return "This user may not use sudo, so files are listed without root rights."
 	case errors.Is(err, context.DeadlineExceeded):
 		return "sudo did not answer in time."
 	}
-	var se *remotefs.SudoError
+	var se *conn.SudoError
 	if errors.As(err, &se) {
 		return "sudo: " + se.Error() + "."
 	}
@@ -196,10 +198,10 @@ func (p *filePanel) layoutSudo(gtx layout.Context, th *material.Theme) layout.Di
 				return label(th, 12, colDanger, s.err).Layout(gtx)
 			}
 			msg := "The terminal is in a root shell. Enter the sudo password of " + orDefault(s.user, "the login user") +
-				" to list and edit files as root."
+				" to work with files as root."
 			if s.triedPw {
 				msg = "The terminal is in a root shell. sudo did not accept the login password of " +
-					orDefault(s.user, "the login user") + "; enter the sudo password to list and edit files as root."
+					orDefault(s.user, "the login user") + "; enter the sudo password to work with files as root."
 			}
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -265,6 +267,49 @@ func (p *filePanel) layoutSudo(gtx layout.Context, th *material.Theme) layout.Di
 		area.Pop()
 		return dims
 	})
+}
+
+// errNoFastPath: the server cannot read the root shell's directory over
+// root SFTP; the panel uses the probe through sudo instead.
+var errNoFastPath = errors.New("no root SFTP path")
+
+// rootProbe finds and lists the root shell's directory without running
+// sudo on every probe. The probe runs as the login user, which is enough to
+// find the root shell's process; root SFTP (one sudo call when it opens)
+// reads that process's directory from /proc and lists it. It fails with
+// errNoFastPath when root file access is not SFTP or the server has no
+// /proc.
+func rootProbe(ctx context.Context, cn *conn.Conn, hint remotefs.Hint, mode remotefs.Mode, onDir func(remotefs.Result)) (remotefs.Result, error) {
+	root := cn.Root()
+	if _, err := root.FS(ctx); err != nil {
+		return remotefs.Result{}, err
+	}
+	if root.Method() != "sftp" {
+		return remotefs.Result{}, errNoFastPath
+	}
+	res, err := remotefs.Probe(ctx, cn, hint, remotefs.ModeCWD, nil)
+	if err != nil || !res.Root || res.RPID <= 0 {
+		// Out of the root shell: the caller sees Root unset and lists
+		// again as the login user.
+		return res, err
+	}
+	dir, err := root.CWD(ctx, res.RPID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+		return res, errNoFastPath
+	}
+	res.Dir, res.Source = dir, remotefs.SourceShell
+	if onDir != nil {
+		onDir(res)
+	}
+	if mode == remotefs.ModeCWD {
+		return res, nil
+	}
+	res.Entries, res.Truncated, err = root.List(ctx, dir, 0)
+	res.Listed = err == nil
+	return res, err
 }
 
 // rootChip marks the panel and editors that work as root.

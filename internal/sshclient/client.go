@@ -183,6 +183,10 @@ func friendly(err error, withKey, withPassword bool) error {
 // Close terminates the connection.
 func (c *Client) Close() error { return c.ssh.Close() }
 
+// Wait blocks until the connection is closed, by Close or by the network,
+// and returns why.
+func (c *Client) Wait() error { return c.ssh.Wait() }
+
 // execStderrMax bounds the stderr kept for Exec's error message.
 const execStderrMax = 4096
 
@@ -225,10 +229,74 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// sftpOptions are used for every SFTP client.
+var sftpOptions = []sftp.ClientOption{sftp.UseConcurrentWrites(true)}
+
 // SFTP opens an SFTP session on the existing connection. It fails when the
 // server has no sftp subsystem.
 func (c *Client) SFTP() (*sftp.Client, error) {
-	return sftp.NewClient(c.ssh, sftp.UseConcurrentWrites(true))
+	return sftp.NewClient(c.ssh, sftpOptions...)
+}
+
+// SFTPPipe starts an SFTP client talking to an SFTP server whose output is
+// r and whose input is w, such as an sftp-server started by StartPipe.
+func SFTPPipe(r io.Reader, w io.WriteCloser) (*sftp.Client, error) {
+	return sftp.NewClientPipe(r, w, sftpOptions...)
+}
+
+// Pipe is a long-running command without a PTY: its stdin and stdout are
+// a byte stream, for a protocol such as SFTP.
+type Pipe struct {
+	session *ssh.Session
+	Stdin   io.WriteCloser
+	Stdout  io.Reader
+	stderr  limitedBuffer
+	done    chan struct{}
+	err     error
+	once    sync.Once
+}
+
+// StartPipe runs cmd in a new session and returns its streams.
+func (c *Client) StartPipe(cmd string) (*Pipe, error) {
+	sess, err := c.ssh.NewSession()
+	if err != nil {
+		return nil, err
+	}
+	p := &Pipe{session: sess, done: make(chan struct{})}
+	sess.Stderr = &p.stderr
+	if p.Stdin, err = sess.StdinPipe(); err == nil {
+		p.Stdout, err = sess.StdoutPipe()
+	}
+	if err == nil {
+		err = sess.Start(cmd)
+	}
+	if err != nil {
+		sess.Close()
+		return nil, err
+	}
+	go func() {
+		err := sess.Wait()
+		if msg := strings.TrimSpace(p.stderr.b.String()); err != nil && msg != "" {
+			err = fmt.Errorf("%w: %s", err, msg)
+		}
+		p.err = err
+		close(p.done)
+	}()
+	return p, nil
+}
+
+// Done is closed when the command has ended.
+func (p *Pipe) Done() <-chan struct{} { return p.done }
+
+// Err returns how the command ended once Done is closed; a failure carries
+// the start of its stderr.
+func (p *Pipe) Err() error { return p.err }
+
+// Close ends the session.
+func (p *Pipe) Close() error {
+	var err error
+	p.once.Do(func() { err = p.session.Close() })
+	return err
 }
 
 // Shell is an interactive remote shell with a PTY.

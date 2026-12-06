@@ -13,9 +13,11 @@ import (
 	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/paint"
 	"gioui.org/widget/material"
 
 	"go-ssh/internal/config"
+	"go-ssh/internal/conn"
 	"go-ssh/internal/native"
 	"go-ssh/internal/sshclient"
 	"go-ssh/internal/sshkey"
@@ -63,7 +65,7 @@ type App struct {
 
 // Run drives the window until it is closed.
 func Run(w *app.Window) error {
-	a := &App{w: w, th: newTheme(), form: newConnectForm(), cfg: &config.Config{}, active: -1, native: native.New()}
+	a := &App{w: w, th: newTheme(), form: newConnectForm(), cfg: &config.Config{}, active: -1, native: native.New(w)}
 	if p, err := config.ResolvePath(); err != nil {
 		a.setStatus("Cannot locate config file: "+err.Error(), true)
 	} else {
@@ -97,10 +99,32 @@ func Run(w *app.Window) error {
 			return e.Err
 		case app.FrameEvent:
 			a.drain()
-			gtx := app.NewContext(&ops, e)
+			gtx := frameContext(&ops, e)
 			a.layout(gtx)
 			e.Frame(gtx.Ops)
 		}
+	}
+}
+
+// frameContext is app.NewContext with the window background painted under
+// the insets (notch, system bars; none on desktops), which the layout keeps
+// clear of.
+func frameContext(ops *op.Ops, e app.FrameEvent) layout.Context {
+	ops.Reset()
+	paint.Fill(ops, colBg)
+	size := e.Size
+	if e.Insets != (app.Insets{}) {
+		left, top := e.Metric.Dp(e.Insets.Left), e.Metric.Dp(e.Insets.Top)
+		op.Offset(image.Pt(left, top)).Add(ops)
+		size.X -= left + e.Metric.Dp(e.Insets.Right)
+		size.Y -= top + e.Metric.Dp(e.Insets.Bottom)
+	}
+	return layout.Context{
+		Ops:         ops,
+		Now:         e.Now,
+		Source:      e.Source,
+		Metric:      e.Metric,
+		Constraints: layout.Exact(size),
 	}
 }
 
@@ -149,6 +173,9 @@ func (a *App) layout(gtx layout.Context) {
 		zone = image.Rectangle{}
 		if tv := a.current(); tv != nil && !tv.modal() {
 			zone = tv.panelRect.Add(image.Pt(0, tabsH))
+		}
+		if mobile {
+			a.layoutToast(gtx, tabsH)
 		}
 	}
 	if a.overlay != nil || len(a.conflicts) > 0 {
@@ -269,7 +296,8 @@ func (a *App) connect() {
 					a.setStatus("Connected, but saving config failed: "+err.Error(), true)
 				}
 			}
-			tv := newTerminalView(a, client, label, loginInfo{host: host, port: port, user: user, password: p.Password})
+			cn := conn.New(client, conn.Login{User: user, Password: p.Password})
+			tv := newTerminalView(a, cn, label, loginInfo{host: host, port: port, user: user, password: p.Password})
 			tv.tabText = tab
 			a.sessions = append(a.sessions, tv)
 			a.activate(len(a.sessions) - 1)

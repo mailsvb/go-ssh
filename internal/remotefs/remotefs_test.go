@@ -84,3 +84,15 @@ func TestProbeEmptyAnswer(t *testing.T) {
 		t.Fatal("want error")
 	}
 }
+
+func TestProbeRootShell(t *testing.T) {
+	fe := &fakeExec{out: "@root 1\n@rpid 4711\n@pid 42\n@src shell\n@home /home/al\n@cwd /root\n"}
+	var early Result
+	res, err := Probe(context.Background(), fe, Hint{}, ModeCWD, func(r Result) { early = r })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Root || res.RPID != 4711 || res.PID != 42 || !early.Root || early.RPID != 4711 {
+		t.Errorf("res = %+v, early = %+v", res, early)
+	}
+}

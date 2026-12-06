@@ -1,3 +1,5 @@
+//go:build darwin && !ios
+
 #import <AppKit/AppKit.h>
 #include <stdint.h>
 #include "_cgo_export.h"

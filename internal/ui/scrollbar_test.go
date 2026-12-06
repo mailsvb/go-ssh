@@ -34,3 +34,22 @@ func TestBarGeometry(t *testing.T) {
 		t.Fatalf("long: %+v", long)
 	}
 }
+
+// A finger moves a few pixels per event: steps smaller than a row must add
+// up, also at the bottom of the history where the view starts.
+func TestHandleScrollSmallSteps(t *testing.T) {
+	tv := &terminalView{cellH: 49}
+	tv.snap.HistoryLines = 100
+	for range 5 {
+		tv.handleScroll(-30) // finger down: back into the history
+	}
+	if tv.scroll != 3 { // 150px = 3 rows of 49px
+		t.Fatalf("scroll = %d after 150px, want 3", tv.scroll)
+	}
+	for range 5 {
+		tv.handleScroll(30)
+	}
+	if tv.scroll != 0 {
+		t.Fatalf("scroll = %d after scrolling back, want 0", tv.scroll)
+	}
+}

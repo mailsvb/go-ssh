@@ -12,7 +12,7 @@ MOBILE_ICON := assets/appicon-mobile.png
 IOS_ASSETS  := packaging/ios/Assets.xcassets
 WINRES      ?= go run github.com/tc-hib/go-winres@v0.3.3
 
-.PHONY: all mac mac-app windows ios ios-sim android icons test run clean
+.PHONY: all mac mac-app windows ios ios-install ios-sim android icons test run clean
 
 all: mac windows
 
@@ -34,15 +34,50 @@ mac-app: mac
 windows:
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS) -H windowsgui" -o $(DIST)/$(APP)-windows-amd64.exe .
 
-# Mobile builds. APPID must be a valid Java package name for Android.
-APPID   ?= local.gossh
+# Mobile builds. APPID must be a valid Java package name for Android, and
+# for an iPhone build unique at Apple (a free Personal Team registers it).
+APPID   ?= de.bsgl.gossh
 IOS_MIN := 15.0
 GOGIO   ?= go run gioui.org/cmd/gogio@v0.10.3
 
-# iOS device .ipa via gogio; needs an Apple signing identity and a
-# provisioning profile for $(APPID) in Xcode.
+# iOS device .app (and .ipa) for sideloading, signed with a development
+# provisioning profile for $(APPID) from Xcode (see packaging/ios/sign.sh and
+# the README). Built like ios-sim rather than with gogio, because the binary
+# needs the SDK 26 mark (see ios-sim) before it is signed.
+IOS_DIR := $(DIST)/ios
+IOS_TMP := $(IOS_DIR)/tmp
+IOS_APP := $(IOS_DIR)/$(APP).app
 ios:
-	$(GOGIO) -target ios -arch arm64 -minsdk 15 -appid $(APPID) -name $(APP) -icon $(MOBILE_ICON) -o $(DIST)/$(APP).ipa .
+	rm -rf $(IOS_APP) $(IOS_DIR)/Payload
+	mkdir -p $(IOS_APP) $(IOS_TMP)
+	CGO_ENABLED=1 GOOS=ios GOARCH=arm64 \
+	CC="$$(xcrun --sdk iphoneos -f clang) -target arm64-apple-ios$(IOS_MIN) -isysroot $$(xcrun --sdk iphoneos --show-sdk-path)" \
+	CGO_LDFLAGS="-target arm64-apple-ios$(IOS_MIN)" \
+	go build -trimpath -ldflags "$(LDFLAGS) -X gioui.org/app.ID=$(APPID)" -o $(IOS_TMP)/$(APP) .
+	xcrun vtool -set-build-version ios $(IOS_MIN) 26.0 -replace -output $(IOS_APP)/$(APP) $(IOS_TMP)/$(APP)
+	chmod +x $(IOS_APP)/$(APP)
+	cp packaging/ios/Info.plist $(IOS_APP)/Info.plist
+	plutil -replace CFBundleIdentifier -string $(APPID) $(IOS_APP)/Info.plist
+	plutil -replace CFBundleSupportedPlatforms -json '["iPhoneOS"]' $(IOS_APP)/Info.plist
+	plutil -replace DTPlatformName -string iphoneos $(IOS_APP)/Info.plist
+	plutil -replace UIRequiredDeviceCapabilities -json '["arm64"]' $(IOS_APP)/Info.plist
+	xcrun actool $(IOS_ASSETS) --compile $(IOS_APP) \
+		--platform iphoneos --minimum-deployment-target $(IOS_MIN) \
+		--target-device iphone --target-device ipad --app-icon AppIcon \
+		--output-partial-info-plist $(IOS_TMP)/assets.plist >/dev/null
+	packaging/ios/sign.sh $(IOS_APP) $(APPID)
+	mkdir -p $(IOS_DIR)/Payload
+	cp -R $(IOS_APP) $(IOS_DIR)/Payload/
+	rm -f $(DIST)/$(APP).ipa
+	cd $(IOS_DIR) && zip -qry ../$(APP).ipa Payload
+	rm -rf $(IOS_DIR)/Payload
+
+# Installs and starts the device build on an attached iPhone. DEVICE is its
+# name or UDID, as `xcrun devicectl list devices` shows it.
+ios-install:
+	@test -n "$(DEVICE)" || { echo 'usage: make ios-install DEVICE="<name or UDID>" (see: xcrun devicectl list devices)' >&2; exit 1; }
+	xcrun devicectl device install app --device "$(DEVICE)" $(IOS_APP)
+	xcrun devicectl device process launch --device "$(DEVICE)" $(APPID)
 
 # iOS Simulator .app for Apple Silicon. gogio only builds x86_64 simulator
 # apps, so this links for the arm64 simulator directly, with two fixes:
@@ -70,6 +105,7 @@ ios-sim:
 	xcrun vtool -set-build-version iossim $(IOS_MIN) 26.0 -replace -output $(DIST)/ios-sim/$(APP).app/$(APP) $(SIM_TMP)/$(APP)
 	chmod +x $(DIST)/ios-sim/$(APP).app/$(APP)
 	cp packaging/ios/Info.plist $(DIST)/ios-sim/$(APP).app/Info.plist
+	plutil -replace CFBundleIdentifier -string $(APPID) $(DIST)/ios-sim/$(APP).app/Info.plist
 	xcrun actool $(IOS_ASSETS) --compile $(DIST)/ios-sim/$(APP).app \
 		--platform iphonesimulator --minimum-deployment-target $(IOS_MIN) \
 		--target-device iphone --target-device ipad --app-icon AppIcon \

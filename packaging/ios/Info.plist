@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleExecutable</key><string>go-ssh</string>
-	<key>CFBundleIdentifier</key><string>local.gossh</string>
+	<key>CFBundleIdentifier</key><string>de.bsgl.gossh</string>
 	<key>CFBundleName</key><string>go-ssh</string>
 	<key>CFBundleDisplayName</key><string>go-ssh</string>
 	<key>CFBundlePackageType</key><string>APPL</string>

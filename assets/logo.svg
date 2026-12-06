@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- go-ssh logo, desktop variant: rounded tile with a transparent margin. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#272c3b"/>
+      <stop offset="1" stop-color="#0f1117"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4a5370"/>
+      <stop offset="1" stop-color="#1f2330"/>
+    </linearGradient>
+    <linearGradient id="chev" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9bb8ff"/>
+      <stop offset="1" stop-color="#7aa2f7"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <rect x="106" y="106" width="812" height="812" rx="179" fill="none" stroke="url(#edge)" stroke-width="12"/>
+  <path d="M300 344 L476 512 L300 680" fill="none" stroke="url(#chev)" stroke-width="88" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="540" y="612" width="196" height="76" rx="22" fill="#9ece6a"/>
+</svg>

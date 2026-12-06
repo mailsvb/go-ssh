@@ -6,6 +6,7 @@
 	<key>CFBundleIdentifier</key><string>local.go-ssh</string>
 	<key>CFBundleName</key><string>go-ssh</string>
 	<key>CFBundleDisplayName</key><string>go-ssh</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>0.1.0</string>
 	<key>CFBundleVersion</key><string>1</string>

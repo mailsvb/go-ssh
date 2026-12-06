@@ -1,3 +1,5 @@
+<img src="assets/logo.svg" alt="go-ssh logo" width="128">
+
 # go-ssh
 
 A lean, modern SSH client written in Go with the [Gio](https://gioui.org) UI toolkit.
@@ -33,11 +35,30 @@ make windows   # dist/go-ssh-windows-amd64.exe (cross-compiles from macOS)
 make ios-sim   # dist/ios-sim/go-ssh.app for the iOS Simulator (Apple Silicon)
 make ios       # dist/go-ssh.ipa (needs signing identity + provisioning profile)
 make android   # dist/go-ssh.apk (needs ANDROID_HOME with an NDK)
+make icons     # regenerate the app icons from assets/*.svg
 make test
 make run
 ```
 
-Requires Go 1.24+. The macOS build needs Xcode command line tools (cgo).
+Requires Go 1.27+. The macOS build needs Xcode command line tools (cgo).
+
+### App icon
+
+The logo lives in `assets/logo.svg` (desktop, rounded tile) and
+`assets/logo-mobile.svg` (full-bleed; iOS and Android round the corners
+themselves). `make icons` renders everything the builds use from them and
+needs `rsvg-convert` (`brew install librsvg`) and macOS `iconutil`:
+
+- `assets/appicon.png`, `assets/appicon-mobile.png`: 1024 px renders; gogio
+  takes the mobile one for `make ios` and `make android`
+- `packaging/macos/AppIcon.icns`: the icon of `go-ssh.app`
+- `packaging/ios/Assets.xcassets`: the asset catalog for `make ios-sim`
+- `rsrc_windows_amd64.syso`, `rsrc_windows_arm64.syso`: Windows icon and
+  version resources, linked by `go build` on its own
+
+The generated files are committed, so the builds themselves need none of
+these tools. The bare `dist/go-ssh-darwin-arm64` binary carries no icon:
+a plain macOS executable has no place for one, so use `make mac-app`.
 
 ## config.yaml
 

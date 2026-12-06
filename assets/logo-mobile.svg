@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- go-ssh logo, mobile variant: full-bleed and opaque (the OS masks the corners). -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#272c3b"/>
+      <stop offset="1" stop-color="#0f1117"/>
+    </linearGradient>
+    <linearGradient id="chev" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9bb8ff"/>
+      <stop offset="1" stop-color="#7aa2f7"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <!-- Glyph scaled to 0.8 around the centre so it stays inside Android's adaptive-icon safe zone. -->
+  <g transform="translate(512 512) scale(0.8) translate(-512 -512)">
+    <path d="M300 344 L476 512 L300 680" fill="none" stroke="url(#chev)" stroke-width="88" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="540" y="612" width="196" height="76" rx="22" fill="#9ece6a"/>
+  </g>
+</svg>

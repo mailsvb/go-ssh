@@ -1,0 +1,341 @@
+package configsync
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"go-ssh/internal/config"
+)
+
+func TestEnvelopeRoundTrip(t *testing.T) {
+	plain := []byte("connections: []\n")
+	sealed, err := Seal(plain, "secret", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(sealed, plain) {
+		t.Fatal("plaintext visible in the envelope")
+	}
+	got, salt, err := Open(sealed, "secret")
+	if err != nil || !bytes.Equal(got, plain) {
+		t.Fatalf("Open = %q, %v", got, err)
+	}
+	// the salt is kept across writes, the nonce is not
+	again, err := Seal(plain, "secret", salt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(again[:headLen-24], sealed[:headLen-24]) || bytes.Equal(again, sealed) {
+		t.Fatal("reseal should keep the salt and change the nonce")
+	}
+	if _, _, err := Open(sealed, "wrong"); !errors.Is(err, ErrDecrypt) {
+		t.Fatalf("wrong passphrase: %v", err)
+	}
+	for _, i := range []int{0, len(magic) + 5, headLen + 1, len(sealed) - 1} {
+		bad := bytes.Clone(sealed)
+		bad[i] ^= 1
+		if _, _, err := Open(bad, "secret"); !errors.Is(err, ErrDecrypt) {
+			t.Fatalf("flipped byte %d: %v", i, err)
+		}
+	}
+	if _, _, err := Open([]byte("hello"), "secret"); !errors.Is(err, ErrDecrypt) {
+		t.Fatalf("garbage: %v", err)
+	}
+}
+
+func conn(user, host string, f func(*config.Connection)) config.Connection {
+	c := config.Connection{User: user, Host: host, Port: 22}
+	if f != nil {
+		f(&c)
+	}
+	return c
+}
+
+func pw(p string) func(*config.Connection) {
+	return func(c *config.Connection) { c.Password = p }
+}
+
+func hk(fp string) func(*config.Connection) {
+	return func(c *config.Connection) {
+		c.HostKey = &config.HostKey{Type: "ssh-ed25519", Fingerprint: fp, Key: "k" + fp}
+	}
+}
+
+func labels(list []config.Connection) string {
+	var s []string
+	for _, c := range list {
+		v := c.Label() + "/" + c.Password
+		if c.HostKey != nil {
+			v += "/" + c.HostKey.Fingerprint
+		}
+		s = append(s, v)
+	}
+	return strings.Join(s, " ")
+}
+
+func TestMerge(t *testing.T) {
+	a := conn("root", "a", pw("1"))
+	b := conn("root", "b", pw("1"))
+	tests := []struct {
+		name                string
+		base, local, remote []config.Connection
+		want                string
+		conflicts           int
+	}{
+		{"remote added", nil, []config.Connection{a}, []config.Connection{a, b},
+			"root@a:22/1 root@b:22/1", 0},
+		{"local added", []config.Connection{a}, []config.Connection{a, b}, []config.Connection{a},
+			"root@a:22/1 root@b:22/1", 0},
+		{"remote edit", []config.Connection{a}, []config.Connection{a}, []config.Connection{conn("root", "a", pw("2"))},
+			"root@a:22/2", 0},
+		{"local edit", []config.Connection{a}, []config.Connection{conn("root", "a", pw("2"))}, []config.Connection{a},
+			"root@a:22/2", 0},
+		{"both edit different fields", []config.Connection{a},
+			[]config.Connection{conn("root", "a", func(c *config.Connection) { c.Password = "1"; hk("X")(c) })},
+			[]config.Connection{conn("root", "a", pw("2"))},
+			"root@a:22/2/X", 0},
+		{"both edit same field", []config.Connection{a},
+			[]config.Connection{conn("root", "a", pw("L"))}, []config.Connection{conn("root", "a", pw("R"))},
+			"root@a:22/L", 1},
+		{"remote deleted unchanged", []config.Connection{a, b}, []config.Connection{a, b}, []config.Connection{a},
+			"root@a:22/1", 0},
+		{"remote deleted but changed here", []config.Connection{a, b},
+			[]config.Connection{a, conn("root", "b", pw("2"))}, []config.Connection{a},
+			"root@a:22/1 root@b:22/2", 0},
+		{"local deleted unchanged", []config.Connection{a, b}, []config.Connection{a}, []config.Connection{a, b},
+			"root@a:22/1", 0},
+		{"added on both sides", nil,
+			[]config.Connection{conn("root", "A", hk("X"))}, []config.Connection{conn("root", "a", pw("2"))},
+			"root@A:22/2/X", 0},
+		{"host key on both sides differs", nil,
+			[]config.Connection{conn("root", "a", hk("X"))}, []config.Connection{conn("root", "a", hk("Y"))},
+			"root@a:22//X", 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, conflicts := Merge(tc.base, tc.local, tc.remote)
+			if labels(got) != tc.want || len(conflicts) != tc.conflicts {
+				t.Fatalf("got %q with %d conflicts, want %q with %d", labels(got), len(conflicts), tc.want, tc.conflicts)
+			}
+		})
+	}
+}
+
+func TestMergeDoesNotAlias(t *testing.T) {
+	remote := []config.Connection{conn("root", "a", hk("X"))}
+	got, _ := Merge(nil, nil, remote)
+	got[0].HostKey.Fingerprint = "changed"
+	if remote[0].HostKey.Fingerprint != "X" {
+		t.Fatal("merge result shares memory with its input")
+	}
+}
+
+// fakeFS behaves like go-fs's conditional PUT: an ETag per version, 412
+// when If-Match or If-None-Match does not hold.
+type fakeFS struct {
+	mu      sync.Mutex
+	data    []byte
+	version int
+	puts    int
+	// beforePut runs before a PUT is judged, to simulate another device.
+	beforePut func(f *fakeFS)
+}
+
+func (f *fakeFS) etag() string { return fmt.Sprintf(`"v%d"`, f.version) }
+
+func (f *fakeFS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "Bearer tok" {
+		http.Error(w, "no", http.StatusUnauthorized)
+		return
+	}
+	if r.Method == http.MethodPut && f.beforePut != nil {
+		hook := f.beforePut
+		f.beforePut = nil
+		hook(f)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch r.Method {
+	case http.MethodGet:
+		if f.data == nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("ETag", f.etag())
+		_, _ = w.Write(f.data)
+	case http.MethodPut:
+		match, none := r.Header.Get("If-Match"), r.Header.Get("If-None-Match")
+		if (none == "*" && f.data != nil) || (match != "" && (f.data == nil || match != f.etag())) {
+			http.Error(w, "Precondition Failed", http.StatusPreconditionFailed)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		f.data, f.version, f.puts = body, f.version+1, f.puts+1
+		w.Header().Set("ETag", f.etag())
+	}
+}
+
+// seed stores conns in the fake as another device would.
+func (f *fakeFS) seed(t *testing.T, pass string, conns ...config.Connection) {
+	t.Helper()
+	plain, _ := config.Marshal(payload{Version: 1, Connections: conns})
+	sealed, err := Seal(plain, pass, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.data, f.version = sealed, f.version+1
+}
+
+func settings(url string) config.SyncSettings {
+	return config.SyncSettings{URL: url + "/go-ssh/config.sync", Token: "tok", Passphrase: "secret"}
+}
+
+func TestSyncFirstUploadThenMerge(t *testing.T) {
+	fs := &fakeFS{}
+	srv := httptest.NewServer(fs)
+	defer srv.Close()
+	s := settings(srv.URL)
+	ctx := context.Background()
+
+	a := conn("root", "a", pw("1"))
+	res, err := Sync(ctx, s, []config.Connection{a}, nil)
+	if err != nil || !res.Uploaded || fs.puts != 1 {
+		t.Fatalf("first sync: %+v, %v, puts %d", res, err, fs.puts)
+	}
+
+	// a second device with another connection
+	b := conn("admin", "b", pw("2"))
+	res2, err := Sync(ctx, s, []config.Connection{b}, &State{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if labels(res2.Connections) != "admin@b:22/2 root@a:22/1" || !res2.Uploaded {
+		t.Fatalf("second device got %q", labels(res2.Connections))
+	}
+
+	// the first device picks it up and has nothing to upload
+	res3, err := Sync(ctx, s, res.Connections, res.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if labels(res3.Connections) != "root@a:22/1 admin@b:22/2" || res3.Uploaded {
+		t.Fatalf("first device again: %q uploaded=%v", labels(res3.Connections), res3.Uploaded)
+	}
+	if res3.State.ETag != fs.etag() {
+		t.Fatalf("state etag %s, server %s", res3.State.ETag, fs.etag())
+	}
+}
+
+func TestSyncRetriesOnConflict(t *testing.T) {
+	fs := &fakeFS{}
+	srv := httptest.NewServer(fs)
+	defer srv.Close()
+	s := settings(srv.URL)
+	fs.seed(t, "secret", conn("root", "a", pw("1")))
+	fs.beforePut = func(f *fakeFS) {
+		// another device writes between our GET and PUT
+		f.seed(t, "secret", conn("root", "a", pw("1")), conn("root", "c", pw("3")))
+	}
+	res, err := Sync(context.Background(), s, []config.Connection{conn("root", "b", pw("2"))}, &State{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := labels(res.Connections); got != "root@b:22/2 root@a:22/1 root@c:22/3" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestSyncWrongPassphraseLeavesRemote(t *testing.T) {
+	fs := &fakeFS{}
+	srv := httptest.NewServer(fs)
+	defer srv.Close()
+	fs.seed(t, "other", conn("root", "a", pw("1")))
+	before := bytes.Clone(fs.data)
+	_, err := Sync(context.Background(), settings(srv.URL), []config.Connection{conn("root", "b", nil)}, nil)
+	if !errors.Is(err, ErrDecrypt) {
+		t.Fatalf("err = %v", err)
+	}
+	if fs.puts != 0 || !bytes.Equal(fs.data, before) {
+		t.Fatal("remote written despite a wrong passphrase")
+	}
+}
+
+func TestSyncBadToken(t *testing.T) {
+	srv := httptest.NewServer(&fakeFS{})
+	defer srv.Close()
+	s := settings(srv.URL)
+	s.Token = "nope"
+	if _, err := Sync(context.Background(), s, nil, nil); !errors.Is(err, ErrAuth) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestClientRefusesPlainHTTP(t *testing.T) {
+	for url, ok := range map[string]bool{
+		"http://example.com/a":    false,
+		"http://127.0.0.1:8080/a": true,
+		"http://localhost/a":      true,
+		"https://example.com/a":   true,
+		"https://example.com/":    false,
+		"ftp://example.com/a":     false,
+	} {
+		_, err := newClient(config.SyncSettings{URL: url})
+		if (err == nil) != ok {
+			t.Errorf("%s: err = %v", url, err)
+		}
+	}
+	if _, err := newClient(config.SyncSettings{URL: "https://x/a", CertSHA256: "zz"}); err == nil {
+		t.Error("bad pin accepted")
+	}
+	pin := strings.Repeat("AB:", 31) + "AB"
+	if _, err := newClient(config.SyncSettings{URL: "https://x/a", CertSHA256: pin}); err != nil {
+		t.Errorf("colon pin refused: %v", err)
+	}
+}
+
+func TestCertPin(t *testing.T) {
+	fs := &fakeFS{}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	s := settings(srv.URL)
+	// without a pin the self-signed test certificate is not trusted
+	if _, err := Sync(context.Background(), s, nil, nil); err == nil {
+		t.Fatal("untrusted certificate accepted")
+	}
+	s.CertSHA256 = fmt.Sprintf("%x", sha256Sum(srv.Certificate().Raw))
+	if _, err := Sync(context.Background(), s, nil, nil); err != nil {
+		t.Fatalf("pinned certificate refused: %v", err)
+	}
+	s.CertSHA256 = strings.Repeat("00", 32)
+	if _, err := Sync(context.Background(), s, nil, nil); err == nil {
+		t.Fatal("wrong pin accepted")
+	}
+}
+
+func TestStateRoundTrip(t *testing.T) {
+	p := StatePath(filepath.Join(t.TempDir(), "config.yaml"))
+	st, err := LoadState(p)
+	if err != nil || st.URL != "" {
+		t.Fatalf("missing state: %+v %v", st, err)
+	}
+	want := &State{URL: "u", ETag: `"1"`, Base: []config.Connection{conn("root", "a", hk("X"))}}
+	if err := SaveState(p, want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadState(p)
+	if err != nil || got.ETag != want.ETag || !SameSet(got.Base, want.Base) {
+		t.Fatalf("got %+v %v", got, err)
+	}
+}
+
+func sha256Sum(b []byte) [32]byte { return sha256.Sum256(b) }

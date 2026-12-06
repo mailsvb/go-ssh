@@ -59,9 +59,69 @@ func (c Connection) Same(o Connection) bool {
 	return strings.EqualFold(c.Host, o.Host) && c.Port == o.Port && c.User == o.User
 }
 
+// Equal reports whether c and o hold the same values in every field.
+func (c Connection) Equal(o Connection) bool {
+	if c.Host != o.Host || c.Port != o.Port || c.User != o.User ||
+		c.Password != o.Password || c.PrivateKey != o.PrivateKey ||
+		c.KeyPassphrase != o.KeyPassphrase {
+		return false
+	}
+	return SameHostKey(c.HostKey, o.HostKey)
+}
+
+// SameHostKey reports whether two pinned host keys, either of which may be
+// nil, are the same.
+func SameHostKey(a, b *HostKey) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// Clone returns a copy of c that shares no memory with it.
+func (c Connection) Clone() Connection {
+	if c.HostKey != nil {
+		hk := *c.HostKey
+		c.HostKey = &hk
+	}
+	return c
+}
+
+// CloneConnections deep-copies a list of connections.
+func CloneConnections(list []Connection) []Connection {
+	if list == nil {
+		return nil
+	}
+	out := make([]Connection, len(list))
+	for i, c := range list {
+		out[i] = c.Clone()
+	}
+	return out
+}
+
+// SyncSettings say where the connections are synced to. They stay on this
+// device: only the connections are synced.
+type SyncSettings struct {
+	// URL is the remote file, e.g. https://fs.example/go-ssh/config.sync.
+	URL string `yaml:"url"`
+	// Token is the bearer token the server accepts for URL.
+	Token string `yaml:"token,omitempty"`
+	// Passphrase encrypts the remote file; every device uses the same one.
+	Passphrase string `yaml:"passphrase,omitempty"`
+	// CertSHA256, if set, pins the server's TLS certificate by the SHA-256
+	// of its DER form (hex), for a server with a self-signed certificate.
+	CertSHA256 string `yaml:"cert_sha256,omitempty"`
+}
+
+// Enabled reports whether s is complete enough to sync with.
+func (s *SyncSettings) Enabled() bool {
+	return s != nil && s.URL != "" && s.Passphrase != ""
+}
+
 // Config is the content of config.yaml.
 type Config struct {
-	Connections []Connection `yaml:"connections"`
+	Connections []Connection  `yaml:"connections"`
+	Sync        *SyncSettings `yaml:"sync,omitempty"`
 }
 
 // Find returns the stored connection matching user, host and port.
@@ -145,27 +205,47 @@ func (s Store) Load() (*Config, error) {
 	if err := yaml.Unmarshal(data, &c); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", s.Path, err)
 	}
-	for i := range c.Connections {
-		if c.Connections[i].Port == 0 {
-			c.Connections[i].Port = 22
+	DefaultPorts(c.Connections)
+	return &c, nil
+}
+
+// DefaultPorts sets port 22 on the connections that have none.
+func DefaultPorts(list []Connection) {
+	for i := range list {
+		if list[i].Port == 0 {
+			list[i].Port = 22
 		}
 	}
-	return &c, nil
 }
 
 // Save writes the config atomically with 0600 permissions.
 func (s Store) Save(c *Config) error {
-	if err := os.MkdirAll(filepath.Dir(s.Path), 0o700); err != nil {
+	data, err := Marshal(c)
+	if err != nil {
 		return err
 	}
+	return WriteFileAtomic(s.Path, data)
+}
+
+// Marshal encodes v as YAML the way config.yaml is written.
+func Marshal(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
-	if err := enc.Encode(c); err != nil {
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// WriteFileAtomic replaces path with data, readable by the owner only. The
+// directory is created if needed, and the file is written next to path and
+// renamed over it, so a reader never sees half of it.
+func WriteFileAtomic(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	data := buf.Bytes()
-	tmp, err := os.CreateTemp(filepath.Dir(s.Path), ".config-*.yaml")
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))+"-*.tmp")
 	if err != nil {
 		return err
 	}
@@ -181,5 +261,5 @@ func (s Store) Save(c *Config) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), s.Path)
+	return os.Rename(tmp.Name(), path)
 }

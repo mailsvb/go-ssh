@@ -38,6 +38,8 @@ type App struct {
 
 	form    *connectForm
 	overlay *hostKeyOverlay
+	// sync is the background sync of the connections.
+	sync syncState
 
 	// Native window services (file dialogs, drag and drop).
 	native *native.Host
@@ -75,6 +77,7 @@ func Run(w *app.Window) error {
 			a.setStatus(err.Error(), true)
 		} else {
 			a.cfg = c
+			a.startSync()
 		}
 	}
 
@@ -292,7 +295,7 @@ func (a *App) connect() {
 						e.KeyPassphrase = cred.passphrase
 					}
 				})
-				if err := a.store.Save(a.cfg); err != nil {
+				if err := a.saveConfig(); err != nil {
 					a.setStatus("Connected, but saving config failed: "+err.Error(), true)
 				}
 			}

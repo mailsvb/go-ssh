@@ -97,7 +97,7 @@ func (a *App) setupKeyLogin(tv *terminalView) {
 				}
 				e.HostKey = &hk
 			})
-			if err := a.store.Save(a.cfg); err != nil {
+			if err := a.saveConfig(); err != nil {
 				// Without the private key stored, the key on the server is
 				// of no use: take it away again.
 				tv.keyLogin = keySupported

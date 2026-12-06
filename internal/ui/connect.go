@@ -218,7 +218,8 @@ func (a *App) layoutConnect(gtx layout.Context) layout.Dimensions {
 			a.setStatus("", false)
 		}
 	}
-	if f.focus != nil {
+	a.handleSyncForm(gtx)
+	if f.focus != nil && !a.sync.form.open {
 		gtx.Execute(keyFocus(f.focus))
 		f.focus = nil
 	}
@@ -244,6 +245,9 @@ func (a *App) layoutConnect(gtx layout.Context) layout.Dimensions {
 
 		m := op.Record(gtx.Ops)
 		dims := layout.UniformInset(pad).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			if a.sync.form.open {
+				return a.syncContent(gtx)
+			}
 			return a.formContent(gtx, complete)
 		})
 		call := m.Stop()
@@ -380,6 +384,10 @@ func (a *App) formContent(gtx layout.Context, complete bool) layout.Dimensions {
 			return button(gtx, th, &f.connect, btnPrimary, txt)
 		})
 	}))
+
+	if a.cfgPath != "" {
+		children = append(children, vspace(18), layout.Rigid(divider), vspace(14), layout.Rigid(a.syncRow))
+	}
 
 	// On phones the file sits in the app's sandbox, out of the user's reach.
 	if a.cfgPath != "" && !mobile {

@@ -2,6 +2,10 @@
 
 # Using go-ssh
 
+The gear in the top right corner of the connect screen chooses the
+encryption algorithms offered to servers; see
+[Configuration](configuration.md#encryption-algorithms).
+
 ## Tabs
 
 Once a session is open, a tab bar runs along the top of the window. Each tab

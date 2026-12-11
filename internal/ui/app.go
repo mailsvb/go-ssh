@@ -44,6 +44,8 @@ type App struct {
 	overlay *hostKeyOverlay
 	// sync is the background sync of the connections.
 	sync syncState
+	// crypto is the encryption settings card.
+	crypto cryptoForm
 
 	// Native window services (file dialogs, drag and drop).
 	native *native.Host
@@ -64,6 +66,9 @@ type App struct {
 	cancel     context.CancelFunc
 	status     string
 	statusErr  bool
+	// statusCrypto marks a status about the encryption settings, so the
+	// status box offers to open them.
+	statusCrypto bool
 
 	mu    sync.Mutex
 	queue []func()
@@ -156,7 +161,7 @@ func (a *App) drain() {
 }
 
 func (a *App) setStatus(msg string, isErr bool) {
-	a.status, a.statusErr = msg, isErr
+	a.status, a.statusErr, a.statusCrypto = msg, isErr, false
 }
 
 func (a *App) layout(gtx layout.Context) {
@@ -217,7 +222,7 @@ func (a *App) connect() {
 		return
 	}
 	store := a.form.store.Value
-	p := sshclient.Params{Host: host, Port: port, User: user, Password: cred.password}
+	p := sshclient.Params{Host: host, Port: port, User: user, Password: cred.password, Crypto: a.cfg.Crypto.Clone()}
 	var cfgKey *sshkey.Key
 	var cfgPassphrase string
 	if existing, found := a.cfg.Find(user, host, port); found {
@@ -274,10 +279,14 @@ func (a *App) connect() {
 			a.cancel = nil
 			cancel()
 			if err != nil {
+				var algErr *sshclient.AlgorithmError
 				if errors.Is(err, sshclient.ErrHostKeyRejected) {
 					a.setStatus("Host key rejected — connection aborted.", true)
 				} else if errors.Is(err, sshkey.ErrWrongPassphrase) {
 					a.setStatus("Wrong key passphrase.", true)
+				} else if errors.As(err, &algErr) {
+					a.setStatus("Connection to "+label+" failed. "+algErr.Error(), true)
+					a.statusCrypto = true
 				} else {
 					a.setStatus("Connection failed: "+err.Error(), true)
 				}
@@ -306,7 +315,7 @@ func (a *App) connect() {
 				}
 			}
 			cn := conn.New(client, conn.Login{User: user, Password: p.Password})
-			tv := newTerminalView(a, cn, label, loginInfo{host: host, port: port, user: user, password: p.Password})
+			tv := newTerminalView(a, cn, label, loginInfo{host: host, port: port, user: user, password: p.Password, crypto: p.Crypto})
 			tv.tabText = tab
 			a.sessions = append(a.sessions, tv)
 			a.activate(len(a.sessions) - 1)

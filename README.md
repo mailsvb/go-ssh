@@ -158,7 +158,7 @@ iOS, Android and the app icons are covered in the [build guide](docs/building.md
 | [Using go-ssh](docs/usage.md) | Tabs, scrollback, keyboard, mouse, phones and tablets |
 | [Files panel](docs/files-panel.md) | Directory tracking, transfers, the editor, root shells |
 | [SSH keys](docs/ssh-keys.md) | Key formats, key login, Setup SSH login |
-| [Configuration](docs/configuration.md) | Where the encrypted config lives, the app password, migration |
+| [Configuration](docs/configuration.md) | Where the encrypted config lives, the app password, migration, encryption algorithms |
 | [Sync](docs/sync.md) | Setting up encrypted sync through go-fs |
 
 > [!NOTE]

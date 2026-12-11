@@ -145,10 +145,37 @@ func (s *SyncSettings) Enabled() bool {
 	return s != nil && s.URL != ""
 }
 
+// CryptoSettings restrict the algorithms offered to SSH servers. An empty
+// list cannot be saved by the UI; a nil *CryptoSettings means the defaults
+// of golang.org/x/crypto/ssh. Like the sync settings they stay on this
+// device: only the connections are synced.
+type CryptoSettings struct {
+	KeyExchanges []string `yaml:"key_exchanges,omitempty"`
+	Ciphers      []string `yaml:"ciphers,omitempty"`
+	MACs         []string `yaml:"macs,omitempty"`
+	// HostKeys are host key algorithms; each one also allows its
+	// certificate variant.
+	HostKeys []string `yaml:"host_keys,omitempty"`
+}
+
+// Clone returns a deep copy of s; nil stays nil.
+func (s *CryptoSettings) Clone() *CryptoSettings {
+	if s == nil {
+		return nil
+	}
+	return &CryptoSettings{
+		KeyExchanges: slices.Clone(s.KeyExchanges),
+		Ciphers:      slices.Clone(s.Ciphers),
+		MACs:         slices.Clone(s.MACs),
+		HostKeys:     slices.Clone(s.HostKeys),
+	}
+}
+
 // Config is the content of the config file.
 type Config struct {
-	Connections []Connection  `yaml:"connections"`
-	Sync        *SyncSettings `yaml:"sync,omitempty"`
+	Connections []Connection    `yaml:"connections"`
+	Sync        *SyncSettings   `yaml:"sync,omitempty"`
+	Crypto      *CryptoSettings `yaml:"crypto,omitempty"`
 }
 
 // Find returns the stored connection matching user, host and port.
@@ -188,7 +215,7 @@ func (c *Config) Delete(user, host string, port int) bool {
 
 // Clone returns a deep copy of c.
 func (c *Config) Clone() *Config {
-	out := &Config{Connections: CloneConnections(c.Connections)}
+	out := &Config{Connections: CloneConnections(c.Connections), Crypto: c.Crypto.Clone()}
 	if c.Sync != nil {
 		s := *c.Sync
 		s.LegacyPassphrases = slices.Clone(s.LegacyPassphrases)

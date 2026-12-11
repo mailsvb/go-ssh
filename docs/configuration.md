@@ -108,3 +108,49 @@ Entries are identified by `user` + `host` + `port`. To delete one, open
 sync on, the deletion reaches the other devices too.
 
 The `sync:` block holds the settings for [syncing connections](sync.md).
+
+## Encryption algorithms
+
+The gear in the top right corner of the connect screen opens **Encryption**.
+It sets the algorithms go-ssh offers to servers, with one dropdown for
+each group: key exchange, ciphers, MACs and host keys. Each field shows the
+allowed algorithms and how many of the group they are; click it to open a
+list of checkboxes and tick the ones to allow. go-ssh prefers them in the
+order listed and the server picks the first one it also supports.
+
+- **Modern only** allows the hybrid post-quantum `mlkem768x25519-sha256`
+  and `curve25519-sha256` key exchanges, the AEAD ciphers
+  (`chacha20-poly1305@openssh.com`, AES-GCM), encrypt-then-MAC MACs, and
+  Ed25519, ECDSA and RSA SHA-2 host keys (plus ML-DSA in builds that have it).
+- **Defaults** goes back to what the SSH library offers on its own, which
+  also includes a few older algorithms for compatibility.
+- Algorithms with known weaknesses (`ssh-rsa` SHA-1 signatures,
+  `diffie-hellman-group1-sha1`, CBC ciphers, RC4 and others) are always in
+  the lists, marked *legacy, insecure*, and a field with one allowed shows
+  *legacy*. Allow one only for an old server or network device that has
+  nothing better.
+
+Each group needs at least one algorithm. MACs are only used with ciphers
+that are not AEAD.
+
+If a server supports none of the allowed algorithms of a group, the
+connection fails and the connect screen says which group, what the server
+offers, and whether go-ssh could use one of those once you allow it. An
+**Encryption settings** button under the message opens the card.
+
+A saved host key keeps working: go-ssh prefers the pinned key's type, so a
+server with several host keys keeps showing the same one. If the settings no
+longer allow the pinned key's type, go-ssh refuses to connect and says so.
+Allow the type again, or delete the saved connection to accept a new key.
+
+The settings stay on this device and are not synced. They are kept in the
+encrypted config file. There is no `crypto:` block while the defaults are
+in use:
+
+```yaml
+crypto:
+  key_exchanges: [mlkem768x25519-sha256, curve25519-sha256]
+  ciphers: [chacha20-poly1305@openssh.com, aes256-gcm@openssh.com, aes128-gcm@openssh.com]
+  macs: [hmac-sha2-512-etm@openssh.com, hmac-sha2-256-etm@openssh.com]
+  host_keys: [ssh-ed25519, ecdsa-sha2-nistp256, ecdsa-sha2-nistp384, ecdsa-sha2-nistp521, rsa-sha2-512, rsa-sha2-256]
+```

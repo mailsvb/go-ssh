@@ -37,6 +37,8 @@ type loginInfo struct {
 	port     int
 	user     string
 	password string
+	// crypto are the algorithm settings the session was opened with.
+	crypto *config.CryptoSettings
 }
 
 // startKeyCheck finds out in the background whether key login could work:
@@ -127,7 +129,7 @@ func installKey(ctx context.Context, c keylogin.Execer, l loginInfo, hk config.H
 	if err := keylogin.Install(ctx, c, line); err != nil {
 		return nil, "", fmt.Errorf("cannot add the key on the server: %w", err)
 	}
-	p := sshclient.Params{Host: l.host, Port: l.port, User: l.user, Signer: signer, Pinned: &hk}
+	p := sshclient.Params{Host: l.host, Port: l.port, User: l.user, Signer: signer, Pinned: &hk, Crypto: l.crypto}
 	test, err := sshclient.Dial(ctx, p, func(sshclient.HostKeyRequest) bool { return false })
 	if err != nil {
 		keylogin.Remove(ctx, c, line)

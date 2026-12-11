@@ -36,6 +36,9 @@ type Params struct {
 	Signer ssh.Signer
 	// Pinned is the stored host key, or nil if none is known.
 	Pinned *config.HostKey
+	// Crypto restricts the algorithms offered to the server; nil means
+	// the defaults of x/crypto.
+	Crypto *config.CryptoSettings
 }
 
 // HostKeyRequest is handed to the verifier when the key needs a decision.
@@ -63,6 +66,8 @@ type Client struct {
 	// UsedPassword reports that the password (or keyboard-interactive with
 	// the password) was used to log in, also after a refused key.
 	UsedPassword bool
+	// Algorithms are the algorithms agreed with the server.
+	Algorithms ssh.NegotiatedAlgorithms
 }
 
 // OffersPublicKey reports whether the server allows key login.
@@ -78,12 +83,13 @@ func Dial(ctx context.Context, p Params, verify Verifier) (*Client, error) {
 	c := &Client{}
 
 	var pinnedKey ssh.PublicKey
+	pinnedType := ""
 	if p.Pinned != nil && p.Pinned.Key != "" {
 		k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(p.Pinned.Key))
 		if err != nil {
 			return nil, fmt.Errorf("stored host key is invalid: %w", err)
 		}
-		pinnedKey = k
+		pinnedKey, pinnedType = k, k.Type()
 	}
 
 	var auth []ssh.AuthMethod
@@ -142,6 +148,9 @@ func Dial(ctx context.Context, p Params, verify Verifier) (*Client, error) {
 		},
 		// No overall timeout: the user may take a moment to verify the key.
 	}
+	if err := apply(cfg, p.Crypto, pinnedType); err != nil {
+		return nil, err
+	}
 
 	d := net.Dialer{Timeout: DialTimeout}
 	conn, err := d.DialContext(ctx, "tcp", addr)
@@ -162,11 +171,20 @@ func Dial(ctx context.Context, p Params, verify Verifier) (*Client, error) {
 		}
 		return nil, friendly(err, p.Signer != nil, p.Password != "")
 	}
+	if m, ok := sc.(ssh.AlgorithmsConnMetadata); ok {
+		c.Algorithms = m.Algorithms()
+	}
 	c.ssh = ssh.NewClient(sc, chans, reqs)
 	return c, nil
 }
 
 func friendly(err error, withKey, withPassword bool) error {
+	var ne *ssh.AlgorithmNegotiationError
+	if errors.As(err, &ne) {
+		if ae := algorithmError(ne); ae != nil {
+			return ae
+		}
+	}
 	var se *ssh.ServerAuthError
 	if errors.As(err, &se) || strings.Contains(err.Error(), "unable to authenticate") {
 		if withKey && withPassword {

@@ -230,3 +230,30 @@ func trashIcon(gtx layout.Context, s int, c color.NRGBA) {
 		p.LineTo(f32.Pt(f*0.56, f*0.72))
 	})
 }
+
+// gearIcon is a cog wheel with eight teeth and a hole: "settings".
+func gearIcon(gtx layout.Context, s int, c color.NRGBA) {
+	f := float32(s)
+	ctr := f32.Pt(f*0.5, f*0.5)
+	at := func(r, a float32) f32.Point { return ctr.Add(f32.Pt(r*cos(a), r*sin(a))) }
+	const teeth = 8
+	step := 2 * math.Pi / float32(teeth)
+	ro, ri, hole := f*0.47, f*0.33, f*0.14
+	strokePath(gtx, iconStroke(gtx), c, func(p *clip.Path) {
+		for i := range teeth {
+			a := float32(i) * step
+			if i == 0 {
+				p.MoveTo(at(ri, a-step*0.3))
+			} else {
+				p.LineTo(at(ri, a-step*0.3))
+			}
+			p.LineTo(at(ro, a-step*0.17))
+			p.LineTo(at(ro, a+step*0.17))
+			p.LineTo(at(ri, a+step*0.3))
+		}
+		p.Close()
+		p.MoveTo(ctr.Add(f32.Pt(hole, 0)))
+		p.ArcTo(ctr, ctr, 2*math.Pi)
+		p.Close()
+	})
+}

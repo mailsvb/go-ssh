@@ -35,6 +35,12 @@ type Options struct {
 	// MaxSessions refuses session channels beyond this many open at once
 	// per connection (0: no limit), like OpenSSH's MaxSessions.
 	MaxSessions int
+	// KeyExchanges, Ciphers and MACs restrict what the server accepts;
+	// empty means the x/crypto defaults.
+	KeyExchanges, Ciphers, MACs []string
+	// HostKeys replace the generated ed25519 host key; the first one is
+	// Server.Signer.
+	HostKeys []ssh.Signer
 }
 
 // Server is a running test server; it stops when the test ends.
@@ -65,7 +71,11 @@ func NewWith(t testing.TB, o Options) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{Signer: signer, opts: o}
+	hostKeys := []ssh.Signer{signer}
+	if len(o.HostKeys) > 0 {
+		hostKeys = o.HostKeys
+	}
+	s := &Server{Signer: hostKeys[0], opts: o}
 	cfg := &ssh.ServerConfig{
 		PublicKeyCallback: func(c ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 			s.mu.Lock()
@@ -85,7 +95,10 @@ func NewWith(t testing.TB, o Options) *Server {
 	if o.NoPublicKey {
 		cfg.PublicKeyCallback = nil
 	}
-	cfg.AddHostKey(signer)
+	cfg.KeyExchanges, cfg.Ciphers, cfg.MACs = o.KeyExchanges, o.Ciphers, o.MACs
+	for _, k := range hostKeys {
+		cfg.AddHostKey(k)
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

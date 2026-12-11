@@ -264,3 +264,31 @@ func TestDelete(t *testing.T) {
 		t.Fatal("deleted twice")
 	}
 }
+
+func TestCryptoRoundTripAndClone(t *testing.T) {
+	s := newStore(t, t.TempDir())
+	c := &Config{Crypto: &CryptoSettings{
+		KeyExchanges: []string{"mlkem768x25519-sha256"},
+		Ciphers:      []string{"chacha20-poly1305@openssh.com"},
+		MACs:         []string{"hmac-sha2-256-etm@openssh.com"},
+		HostKeys:     []string{"ssh-ed25519"},
+	}}
+	if err := s.Save(c); err != nil {
+		t.Fatal(err)
+	}
+	back, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.Crypto == nil || back.Crypto.Ciphers[0] != "chacha20-poly1305@openssh.com" || back.Crypto.HostKeys[0] != "ssh-ed25519" {
+		t.Fatalf("crypto = %+v", back.Crypto)
+	}
+	cl := c.Clone()
+	cl.Crypto.Ciphers[0] = "changed"
+	if c.Crypto.Ciphers[0] != "chacha20-poly1305@openssh.com" {
+		t.Error("Clone shares the crypto lists")
+	}
+	if (&Config{}).Clone().Crypto != nil {
+		t.Error("Clone of no crypto settings is not nil")
+	}
+}

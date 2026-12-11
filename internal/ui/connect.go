@@ -231,7 +231,8 @@ func (a *App) layoutConnect(gtx layout.Context) layout.Dimensions {
 		}
 	}
 	a.handleSyncForm(gtx)
-	if f.focus != nil && !a.sync.form.open {
+	a.handleCryptoForm(gtx)
+	if f.focus != nil && !a.sync.form.open && !a.crypto.open {
 		gtx.Execute(keyFocus(f.focus))
 		f.focus = nil
 	}
@@ -245,6 +246,9 @@ func (a *App) layoutConnect(gtx layout.Context) layout.Dimensions {
 	return layoutCard(gtx, &f.scroll, func(gtx layout.Context) layout.Dimensions {
 		if a.sync.form.open {
 			return a.syncContent(gtx)
+		}
+		if a.crypto.open {
+			return a.cryptoContent(gtx)
 		}
 		return a.formContent(gtx, complete)
 	})
@@ -284,9 +288,20 @@ func (a *App) formContent(gtx layout.Context, complete bool) layout.Dimensions {
 
 	children = append(children,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			l := label(th, 24, colText, "New SSH session")
-			l.Font.Weight = font.Bold
-			return l.Layout(gtx)
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					l := label(th, 24, colText, "New SSH session")
+					l.Font.Weight = font.Bold
+					return l.Layout(gtx)
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					// Settings need the config file to be kept in.
+					if a.store == nil {
+						return layout.Dimensions{}
+					}
+					return iconButton(gtx, &a.crypto.gear, gearIcon)
+				}),
+			)
 		}),
 		vspace(4),
 		layout.Rigid(label(th, 13, colMuted, "Connect with a password or an SSH key: paste the key, or pick a key file with the key button.").Layout),
@@ -383,7 +398,20 @@ func (a *App) formContent(gtx layout.Context, complete bool) layout.Dimensions {
 					bg = colDangerBg
 				}
 				return fullWidth(gtx, func(gtx layout.Context) layout.Dimensions {
-					return surface(gtx, bg, withAlpha(c, 0x50), 10, layout.UniformInset(12), label(th, 13, c, a.status).Layout)
+					msg := label(th, 13, c, a.status).Layout
+					if !a.statusCrypto || a.store == nil {
+						return surface(gtx, bg, withAlpha(c, 0x50), 10, layout.UniformInset(12), msg)
+					}
+					return surface(gtx, bg, withAlpha(c, 0x50), 10, layout.UniformInset(12),
+						func(gtx layout.Context) layout.Dimensions {
+							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+								layout.Rigid(msg),
+								vspace(10),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									return smallButton(gtx, th, &a.crypto.fromStatus, btnGhost, "Encryption settings")
+								}),
+							)
+						})
 				})
 			}),
 			vspace(16),

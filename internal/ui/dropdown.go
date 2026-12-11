@@ -15,18 +15,37 @@ import (
 )
 
 // dropdown is a minimal select field: a button that opens a floating list.
+// With deletable set, every item has a delete button, which asks before
+// the item is reported by deleted.
 type dropdown struct {
-	items    []string
-	current  int // -1 = none
-	open     bool
-	toggle   widget.Clickable
-	scrim    widget.Clickable
-	menuBg   widget.Clickable // absorbs clicks on the menu's padding
-	options  []widget.Clickable
-	list     widget.List
-	picked   int
-	hasPick  bool
-	initDone bool
+	items     []string
+	current   int // -1 = none
+	open      bool
+	toggle    widget.Clickable
+	scrim     widget.Clickable
+	menuBg    widget.Clickable // absorbs clicks on the menu's padding
+	options   []widget.Clickable
+	list      widget.List
+	picked    int
+	hasPick   bool
+	initDone  bool
+	deletable bool
+	dels      []widget.Clickable
+	// confirm is the item asking "Delete?", -1 for none.
+	confirm   int
+	yes, no   widget.Clickable
+	delIdx    int
+	hasDelete bool
+}
+
+// deleted reports an item whose deletion was confirmed since the last call.
+func (d *dropdown) deleted(gtx layout.Context) (int, bool) {
+	d.update(gtx)
+	if d.hasDelete {
+		d.hasDelete = false
+		return d.delIdx, true
+	}
+	return 0, false
 }
 
 // selected reports an item chosen since the last call.
@@ -43,17 +62,43 @@ func (d *dropdown) update(gtx layout.Context) {
 	if !d.initDone {
 		d.initDone = true
 		d.current = -1
+		d.confirm = -1
 		d.list.Axis = layout.Vertical
 	}
 	if d.toggle.Clicked(gtx) {
 		d.open = !d.open
+		d.confirm = -1
 	}
 	if d.scrim.Clicked(gtx) {
 		d.open = false
+		d.confirm = -1
 	}
 	for i := range d.options {
 		if d.options[i].Clicked(gtx) {
 			d.current, d.picked, d.hasPick = i, i, true
+			d.open = false
+			d.confirm = -1
+		}
+	}
+	for i := range d.dels {
+		if d.dels[i].Clicked(gtx) {
+			d.confirm = i
+		}
+	}
+	if d.no.Clicked(gtx) {
+		d.confirm = -1
+	}
+	if d.yes.Clicked(gtx) && d.confirm >= 0 && d.confirm < len(d.items) {
+		i := d.confirm
+		d.delIdx, d.hasDelete = i, true
+		d.confirm = -1
+		switch {
+		case d.current == i:
+			d.current = -1
+		case d.current > i:
+			d.current--
+		}
+		if len(d.items) <= 1 {
 			d.open = false
 		}
 	}
@@ -72,6 +117,8 @@ func (d *dropdown) layout(gtx layout.Context, th *material.Theme, placeholder st
 	d.update(gtx)
 	if len(d.options) != len(d.items) {
 		d.options = make([]widget.Clickable, len(d.items))
+		d.dels = make([]widget.Clickable, len(d.items))
+		d.confirm = -1
 	}
 	if d.current >= len(d.items) {
 		d.current = -1
@@ -123,16 +170,7 @@ func (d *dropdown) layout(gtx layout.Context, th *material.Theme, placeholder st
 		mm := op.Record(gtx.Ops)
 		md := layout.UniformInset(6).Layout(mgtx, func(gtx layout.Context) layout.Dimensions {
 			return material.List(th, &d.list).Layout(gtx, len(d.items), func(gtx layout.Context, i int) layout.Dimensions {
-				return d.options[i].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					pointer.CursorPointer.Add(gtx.Ops)
-					bg := colSurface2
-					if d.options[i].Hovered() || i == d.current {
-						bg = colSurface3
-					}
-					gtx.Constraints.Min.X = gtx.Constraints.Max.X
-					return surface(gtx, bg, withAlpha(colBorder, 0), 8, layout.Inset{Top: 9, Bottom: 9, Left: 10, Right: 10},
-						monoLabel(th, 14, colText, d.items[i]).Layout)
-				})
+				return d.layoutItem(gtx, th, i)
 			})
 		})
 		menu := mm.Stop()
@@ -147,6 +185,59 @@ func (d *dropdown) layout(gtx layout.Context, th *material.Theme, placeholder st
 		op.Defer(gtx.Ops, m.Stop())
 	}
 	return dims
+}
+
+// layoutItem draws one row of the open menu: the item, and its delete
+// button or the question whether to delete it.
+func (d *dropdown) layoutItem(gtx layout.Context, th *material.Theme, i int) layout.Dimensions {
+	if d.confirm == i {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		return surface(gtx, colDangerBg, withAlpha(colDanger, 0x50), 8, layout.Inset{Top: 4, Bottom: 4, Left: 10, Right: 4},
+			func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+						l := label(th, 13, colDanger, "Delete "+d.items[i]+"?")
+						l.MaxLines = 1
+						l.Truncator = "…"
+						return l.Layout(gtx)
+					}),
+					hspace(6),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return smallButton(gtx, th, &d.yes, btnDanger, "Delete")
+					}),
+					hspace(4),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return smallButton(gtx, th, &d.no, btnGhost, "Keep")
+					}),
+				)
+			})
+	}
+	bg := colSurface2
+	if d.options[i].Hovered() || i == d.current {
+		bg = colSurface3
+	}
+	gtx.Constraints.Min.X = gtx.Constraints.Max.X
+	return surface(gtx, bg, withAlpha(colBorder, 0), 8, layout.Inset{},
+		func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					return d.options[i].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						pointer.CursorPointer.Add(gtx.Ops)
+						gtx.Constraints.Min.X = gtx.Constraints.Max.X
+						return layout.Inset{Top: 9, Bottom: 9, Left: 10, Right: 10}.Layout(gtx,
+							monoLabel(th, 14, colText, d.items[i]).Layout)
+					})
+				}),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					if !d.deletable {
+						return layout.Dimensions{}
+					}
+					return layout.Inset{Right: 4}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return iconButton(gtx, &d.dels[i], trashIcon)
+					})
+				}),
+			)
+		})
 }
 
 // layoutScrim covers the whole window with an invisible click catcher that

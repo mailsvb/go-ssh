@@ -1,18 +1,26 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func TestRoundTripAndUpsert(t *testing.T) {
-	s := Store{Path: filepath.Join(t.TempDir(), "sub", FileName)}
-	c, err := s.Load()
-	if err != nil || len(c.Connections) != 0 {
-		t.Fatalf("load missing: %v %v", c, err)
+func newStore(t *testing.T, dir string) *Store {
+	t.Helper()
+	s, err := NewStore(filepath.Join(dir, FileName), "correct horse")
+	if err != nil {
+		t.Fatal(err)
 	}
+	return s
+}
+
+func TestRoundTripAndUpsert(t *testing.T) {
+	s := newStore(t, filepath.Join(t.TempDir(), "sub"))
+	c := &Config{}
 	c.Upsert(Connection{Host: "h", Port: 22, User: "u", Password: "p1"})
 	c.Upsert(Connection{Host: "h", Port: 2222, User: "u", Password: "p2"})
 	c.Upsert(Connection{Host: "H", Port: 22, User: "u", Password: "p3",
@@ -27,7 +35,11 @@ func TestRoundTripAndUpsert(t *testing.T) {
 	if st.Mode().Perm() != 0o600 && os.PathSeparator == '/' {
 		t.Errorf("perm = %v", st.Mode().Perm())
 	}
-	c2, err := s.Load()
+	data, _ := os.ReadFile(s.Path)
+	if strings.Contains(string(data), "p3") || strings.Contains(string(data), "connections") {
+		t.Fatalf("plaintext on disk:\n%s", data)
+	}
+	_, c2, err := Open(s.Path, "correct horse")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,17 +53,40 @@ func TestRoundTripAndUpsert(t *testing.T) {
 	if got.Label() != "u@H:22" {
 		t.Errorf("label = %q", got.Label())
 	}
+	if _, _, err := Open(s.Path, "wrong"); !errors.Is(err, ErrWrongPassword) {
+		t.Fatalf("wrong password: %v", err)
+	}
+}
+
+func TestSaveKeepsSalt(t *testing.T) {
+	s := newStore(t, t.TempDir())
+	if err := s.Save(&Config{}); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := os.ReadFile(s.Path)
+	s2, _, err := Open(s.Path, "correct horse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.Save(&Config{}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(s.Path)
+	n := len(fileMagic) + 3 + 16
+	if !bytes.Equal(a[:n], b[:n]) {
+		t.Fatal("the salt changed on save")
+	}
 }
 
 func TestPrivateKeyRoundTrip(t *testing.T) {
-	s := Store{Path: filepath.Join(t.TempDir(), FileName)}
+	s := newStore(t, t.TempDir())
 	key := "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\nBG5vbmUAAAAEbm9uZQ==\n-----END OPENSSH PRIVATE KEY-----\n"
 	c := &Config{}
 	c.Upsert(Connection{Host: "h", Port: 22, User: "u", PrivateKey: key, KeyPassphrase: "pp"})
-	if err := s.Save(c); err != nil {
+	if err := s.SaveVerified(c); err != nil {
 		t.Fatal(err)
 	}
-	data, _ := os.ReadFile(s.Path)
+	data, _ := Marshal(c)
 	if !strings.Contains(string(data), "private_key: |") {
 		t.Errorf("key not written as a block:\n%s", data)
 	}
@@ -65,28 +100,133 @@ func TestPrivateKeyRoundTrip(t *testing.T) {
 	}
 }
 
-func TestLoadDefaultsPort(t *testing.T) {
-	p := filepath.Join(t.TempDir(), FileName)
+func TestLoadPlainDefaultsPort(t *testing.T) {
+	p := filepath.Join(t.TempDir(), LegacyFileName)
 	os.WriteFile(p, []byte("connections:\n  - host: a\n    user: b\n"), 0o600)
-	c, err := Store{Path: p}.Load()
+	c, err := LoadPlain(p)
 	if err != nil || c.Connections[0].Port != 22 {
 		t.Fatalf("%+v %v", c, err)
 	}
 }
 
-func TestResolvePrefersExeDir(t *testing.T) {
+func TestLocate(t *testing.T) {
 	exeDir := t.TempDir()
 	userDir := t.TempDir()
 	exe := filepath.Join(exeDir, "go-ssh")
+	appDir := filepath.Join(userDir, AppDir)
 
-	p, err := resolve(exe, userDir, nil, nil)
-	if err != nil || p != filepath.Join(userDir, AppDir, FileName) {
-		t.Fatalf("no exe-dir file: %q %v", p, err)
+	check := func(name, dir string, st FileState) {
+		t.Helper()
+		l, err := locate(exe, userDir, nil, nil)
+		if err != nil || l.Dir != dir || l.State != st {
+			t.Fatalf("%s: %+v %v", name, l, err)
+		}
 	}
-	os.WriteFile(filepath.Join(exeDir, FileName), []byte("connections: []\n"), 0o600)
-	p, err = resolve(exe, userDir, nil, nil)
-	if err != nil || p != filepath.Join(exeDir, FileName) {
-		t.Fatalf("exe-dir file: %q %v", p, err)
+	check("nothing", appDir, Missing)
+	os.MkdirAll(appDir, 0o700)
+	os.WriteFile(filepath.Join(appDir, LegacyFileName), []byte("connections: []\n"), 0o600)
+	check("legacy in user dir", appDir, Plain)
+	os.WriteFile(filepath.Join(appDir, FileName), []byte("x"), 0o600)
+	check("both in user dir", appDir, Encrypted)
+
+	os.WriteFile(filepath.Join(exeDir, LegacyFileName), []byte("connections: []\n"), 0o600)
+	check("legacy next to exe", exeDir, Plain)
+	os.WriteFile(filepath.Join(exeDir, FileName), []byte("x"), 0o600)
+	check("encrypted next to exe", exeDir, Encrypted)
+	os.Remove(filepath.Join(exeDir, LegacyFileName))
+	check("only encrypted next to exe", exeDir, Encrypted)
+}
+
+func TestAdoptPassword(t *testing.T) {
+	c := &Config{Sync: &SyncSettings{URL: "u", Passphrase: "old"}}
+	c.AdoptPassword("new password")
+	if c.Sync.Passphrase != "" || len(c.Sync.LegacyPassphrases) != 1 || c.Sync.LegacyPassphrases[0] != "old" {
+		t.Fatalf("different: %+v", c.Sync)
+	}
+	c.Sync.AddLegacy("old")
+	c.Sync.AddLegacy("older")
+	if len(c.Sync.LegacyPassphrases) != 2 {
+		t.Fatalf("add: %+v", c.Sync)
+	}
+	c.Sync.DropLegacy([]string{"old", "older"})
+	if c.Sync.LegacyPassphrases != nil {
+		t.Fatalf("drop: %+v", c.Sync)
+	}
+	c = &Config{Sync: &SyncSettings{URL: "u", Passphrase: "same"}}
+	c.AdoptPassword("same")
+	if c.Sync.Passphrase != "" || len(c.Sync.LegacyPassphrases) != 0 {
+		t.Fatalf("same: %+v", c.Sync)
+	}
+	c = &Config{}
+	c.AdoptPassword("x") // no sync: nothing to do
+}
+
+func TestMigrateFromPlain(t *testing.T) {
+	dir := t.TempDir()
+	l := Location{Dir: dir}
+	os.WriteFile(l.LegacyPath(), []byte("connections:\n  - host: a\n    user: b\n    password: secret\n"+
+		"sync:\n  url: https://x/a\n  passphrase: old\n"), 0o600)
+	c, err := LoadPlain(l.LegacyPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewStore(l.Path(), "new password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.AdoptPassword(s.Password())
+	if err := s.SaveVerified(c); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveIfExists(l.LegacyPath()); err != nil {
+		t.Fatal(err)
+	}
+	if stateOf(dir) != Encrypted {
+		t.Fatal("not encrypted after migration")
+	}
+	_, got, err := Open(l.Path(), "new password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Connections[0].Password != "secret" || len(got.Sync.LegacyPassphrases) != 1 || got.Sync.Passphrase != "" {
+		t.Fatalf("got %+v %+v", got.Connections, got.Sync)
+	}
+}
+
+func TestRekey(t *testing.T) {
+	dir := t.TempDir()
+	s := newStore(t, dir)
+	c := &Config{Connections: []Connection{{Host: "a", Port: 22, User: "b"}}}
+	if err := s.Save(c); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := NewStore(s.Path, "another one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.SaveVerified(c); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Open(s.Path, "correct horse"); !errors.Is(err, ErrWrongPassword) {
+		t.Fatalf("old password still opens: %v", err)
+	}
+	if _, _, err := Open(s.Path, "another one"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSetAside(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, FileName)
+	os.WriteFile(p, []byte("x"), 0o600)
+	if err := SetAside(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p + ".old"); err != nil || stateOf(dir) != Missing {
+		t.Fatalf("set aside: %v", err)
+	}
+	if err := SetAside(p); err != nil {
+		t.Fatalf("missing file: %v", err)
 	}
 }
 
@@ -108,5 +248,19 @@ func TestEdit(t *testing.T) {
 	}
 	if e := c.Connections[1]; e.User != "bob" || e.Host != "example.com" || e.Port != 2222 || e.Password != "b" {
 		t.Fatalf("new entry: %+v", e)
+	}
+}
+
+func TestDelete(t *testing.T) {
+	c := &Config{Connections: []Connection{{Host: "a", Port: 22, User: "u"}, {Host: "b", Port: 22, User: "u"}}}
+	keep := c.Connections
+	if !c.Delete("u", "A", 22) || len(c.Connections) != 1 || c.Connections[0].Host != "b" {
+		t.Fatalf("delete: %+v", c.Connections)
+	}
+	if keep[0].Host != "a" {
+		t.Fatal("delete changed the old slice")
+	}
+	if c.Delete("u", "a", 22) {
+		t.Fatal("deleted twice")
 	}
 }

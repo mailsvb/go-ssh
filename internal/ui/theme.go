@@ -125,6 +125,16 @@ const (
 
 // button renders a modern flat button.
 func button(gtx layout.Context, th *material.Theme, c *widget.Clickable, kind buttonKind, txt string) layout.Dimensions {
+	return sizedButton(gtx, th, c, kind, txt, 14, layout.Inset{Top: 11, Bottom: 11, Left: 18, Right: 18})
+}
+
+// smallButton is a compact button, for use inside a list row.
+func smallButton(gtx layout.Context, th *material.Theme, c *widget.Clickable, kind buttonKind, txt string) layout.Dimensions {
+	return sizedButton(gtx, th, c, kind, txt, 12, layout.Inset{Top: 5, Bottom: 5, Left: 10, Right: 10})
+}
+
+func sizedButton(gtx layout.Context, th *material.Theme, c *widget.Clickable, kind buttonKind, txt string,
+	size unit.Sp, inset layout.Inset) layout.Dimensions {
 	bg, fg, border := colAccent, colOnAccent, color.NRGBA{}
 	switch kind {
 	case btnGhost:
@@ -147,9 +157,9 @@ func button(gtx layout.Context, th *material.Theme, c *widget.Clickable, kind bu
 		if gtx.Enabled() {
 			pointer.CursorPointer.Add(gtx.Ops)
 		}
-		return surface(gtx, bg, border, 10, layout.Inset{Top: 11, Bottom: 11, Left: 18, Right: 18},
+		return surface(gtx, bg, border, 10, inset,
 			func(gtx layout.Context) layout.Dimensions {
-				l := label(th, 14, fg, txt)
+				l := label(th, size, fg, txt)
 				l.Font.Weight = font.SemiBold
 				l.Alignment = text.Middle
 				return l.Layout(gtx)

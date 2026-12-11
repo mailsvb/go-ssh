@@ -46,8 +46,8 @@ If so, the [tab menu](usage.md#tabs) offers **Setup SSH login**, which
    `go-ssh@<this computer> <date>`,
 3. logs in once with the new key on a separate connection to make sure it
    works, and removes the key from the server again if it does not,
-4. stores the private key (unencrypted) as `private_key` in
-   [config.yaml](configuration.md), next to the kept `password`. The entry is
+4. stores the private key (without a key passphrase) as `private_key` in
+   the [encrypted config](configuration.md), next to the kept `password`. The entry is
    created if the connection was not stored.
 
 The next connect uses the key. Servers whose `AuthorizedKeysFile` points

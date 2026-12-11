@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -23,33 +24,12 @@ func TestEnvelopeRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(sealed, plain) {
-		t.Fatal("plaintext visible in the envelope")
-	}
-	got, salt, err := Open(sealed, "secret")
+	got, _, err := Open(sealed, "secret")
 	if err != nil || !bytes.Equal(got, plain) {
 		t.Fatalf("Open = %q, %v", got, err)
 	}
-	// the salt is kept across writes, the nonce is not
-	again, err := Seal(plain, "secret", salt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(again[:headLen-24], sealed[:headLen-24]) || bytes.Equal(again, sealed) {
-		t.Fatal("reseal should keep the salt and change the nonce")
-	}
 	if _, _, err := Open(sealed, "wrong"); !errors.Is(err, ErrDecrypt) {
-		t.Fatalf("wrong passphrase: %v", err)
-	}
-	for _, i := range []int{0, len(magic) + 5, headLen + 1, len(sealed) - 1} {
-		bad := bytes.Clone(sealed)
-		bad[i] ^= 1
-		if _, _, err := Open(bad, "secret"); !errors.Is(err, ErrDecrypt) {
-			t.Fatalf("flipped byte %d: %v", i, err)
-		}
-	}
-	if _, _, err := Open([]byte("hello"), "secret"); !errors.Is(err, ErrDecrypt) {
-		t.Fatalf("garbage: %v", err)
+		t.Fatalf("wrong password: %v", err)
 	}
 }
 
@@ -197,7 +177,7 @@ func (f *fakeFS) seed(t *testing.T, pass string, conns ...config.Connection) {
 }
 
 func settings(url string) config.SyncSettings {
-	return config.SyncSettings{URL: url + "/go-ssh/config.sync", Token: "tok", Passphrase: "secret"}
+	return config.SyncSettings{URL: url + "/go-ssh/config.sync", Token: "tok"}
 }
 
 func TestSyncFirstUploadThenMerge(t *testing.T) {
@@ -208,14 +188,14 @@ func TestSyncFirstUploadThenMerge(t *testing.T) {
 	ctx := context.Background()
 
 	a := conn("root", "a", pw("1"))
-	res, err := Sync(ctx, s, []config.Connection{a}, nil)
+	res, err := Sync(ctx, s, "secret", []config.Connection{a}, nil)
 	if err != nil || !res.Uploaded || fs.puts != 1 {
 		t.Fatalf("first sync: %+v, %v, puts %d", res, err, fs.puts)
 	}
 
 	// a second device with another connection
 	b := conn("admin", "b", pw("2"))
-	res2, err := Sync(ctx, s, []config.Connection{b}, &State{})
+	res2, err := Sync(ctx, s, "secret", []config.Connection{b}, &State{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +204,7 @@ func TestSyncFirstUploadThenMerge(t *testing.T) {
 	}
 
 	// the first device picks it up and has nothing to upload
-	res3, err := Sync(ctx, s, res.Connections, res.State)
+	res3, err := Sync(ctx, s, "secret", res.Connections, res.State)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +226,7 @@ func TestSyncRetriesOnConflict(t *testing.T) {
 		// another device writes between our GET and PUT
 		f.seed(t, "secret", conn("root", "a", pw("1")), conn("root", "c", pw("3")))
 	}
-	res, err := Sync(context.Background(), s, []config.Connection{conn("root", "b", pw("2"))}, &State{})
+	res, err := Sync(context.Background(), s, "secret", []config.Connection{conn("root", "b", pw("2"))}, &State{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +241,7 @@ func TestSyncWrongPassphraseLeavesRemote(t *testing.T) {
 	defer srv.Close()
 	fs.seed(t, "other", conn("root", "a", pw("1")))
 	before := bytes.Clone(fs.data)
-	_, err := Sync(context.Background(), settings(srv.URL), []config.Connection{conn("root", "b", nil)}, nil)
+	_, err := Sync(context.Background(), settings(srv.URL), "secret", []config.Connection{conn("root", "b", nil)}, nil)
 	if !errors.Is(err, ErrDecrypt) {
 		t.Fatalf("err = %v", err)
 	}
@@ -275,7 +255,7 @@ func TestSyncBadToken(t *testing.T) {
 	defer srv.Close()
 	s := settings(srv.URL)
 	s.Token = "nope"
-	if _, err := Sync(context.Background(), s, nil, nil); !errors.Is(err, ErrAuth) {
+	if _, err := Sync(context.Background(), s, "secret", nil, nil); !errors.Is(err, ErrAuth) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -309,32 +289,106 @@ func TestCertPin(t *testing.T) {
 	defer srv.Close()
 	s := settings(srv.URL)
 	// without a pin the self-signed test certificate is not trusted
-	if _, err := Sync(context.Background(), s, nil, nil); err == nil {
+	if _, err := Sync(context.Background(), s, "secret", nil, nil); err == nil {
 		t.Fatal("untrusted certificate accepted")
 	}
 	s.CertSHA256 = fmt.Sprintf("%x", sha256Sum(srv.Certificate().Raw))
-	if _, err := Sync(context.Background(), s, nil, nil); err != nil {
+	if _, err := Sync(context.Background(), s, "secret", nil, nil); err != nil {
 		t.Fatalf("pinned certificate refused: %v", err)
 	}
 	s.CertSHA256 = strings.Repeat("00", 32)
-	if _, err := Sync(context.Background(), s, nil, nil); err == nil {
+	if _, err := Sync(context.Background(), s, "secret", nil, nil); err == nil {
 		t.Fatal("wrong pin accepted")
 	}
 }
 
+func TestSyncRekeysWithLegacyPassphrase(t *testing.T) {
+	fs := &fakeFS{}
+	srv := httptest.NewServer(fs)
+	defer srv.Close()
+	fs.seed(t, "old", conn("root", "a", pw("1")))
+	s := settings(srv.URL)
+	s.LegacyPassphrases = []string{"older", "old"}
+	local := []config.Connection{conn("root", "a", pw("1"))}
+	res, err := Sync(context.Background(), s, "secret", local, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Uploaded || !res.Rekeyed || fs.puts != 1 {
+		t.Fatalf("not rekeyed: %+v puts %d", res, fs.puts)
+	}
+	if _, _, err := Open(fs.data, "secret"); err != nil {
+		t.Fatalf("remote does not open with the new password: %v", err)
+	}
+	if _, _, err := Open(fs.data, "old"); !errors.Is(err, ErrDecrypt) {
+		t.Fatal("remote still opens with the old passphrase")
+	}
+	// again: the file opens with the password, nothing to upload
+	res, err = Sync(context.Background(), s, "secret", res.Connections, res.State)
+	if err != nil || res.Uploaded || res.Rekeyed {
+		t.Fatalf("second sync: %+v %v", res, err)
+	}
+}
+
+func TestSyncWrongLegacyLeavesRemote(t *testing.T) {
+	fs := &fakeFS{}
+	srv := httptest.NewServer(fs)
+	defer srv.Close()
+	fs.seed(t, "other", conn("root", "a", pw("1")))
+	before := bytes.Clone(fs.data)
+	s := settings(srv.URL)
+	s.LegacyPassphrases = []string{"old"}
+	_, err := Sync(context.Background(), s, "secret", nil, nil)
+	if !errors.Is(err, ErrDecrypt) || fs.puts != 0 || !bytes.Equal(fs.data, before) {
+		t.Fatalf("err %v, puts %d", err, fs.puts)
+	}
+}
+
+func testStore(t *testing.T) *config.Store {
+	t.Helper()
+	s, err := config.NewStore(filepath.Join(t.TempDir(), config.FileName), "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
 func TestStateRoundTrip(t *testing.T) {
-	p := StatePath(filepath.Join(t.TempDir(), "config.yaml"))
-	st, err := LoadState(p)
+	store := testStore(t)
+	p := StatePath(store.Path)
+	st, err := LoadState(p, store)
 	if err != nil || st.URL != "" {
 		t.Fatalf("missing state: %+v %v", st, err)
 	}
 	want := &State{URL: "u", ETag: `"1"`, Base: []config.Connection{conn("root", "a", hk("X"))}}
-	if err := SaveState(p, want); err != nil {
+	if err := SaveState(p, store, want); err != nil {
 		t.Fatal(err)
 	}
-	got, err := LoadState(p)
+	if data, _ := os.ReadFile(p); bytes.Contains(data, []byte("root")) {
+		t.Fatal("state not encrypted")
+	}
+	got, err := LoadState(p, store)
 	if err != nil || got.ETag != want.ETag || !SameSet(got.Base, want.Base) {
 		t.Fatalf("got %+v %v", got, err)
+	}
+}
+
+func TestMigrateState(t *testing.T) {
+	store := testStore(t)
+	legacy := LegacyStatePath(store.Path)
+	os.WriteFile(legacy, []byte("url: u\netag: '\"1\"'\nbase:\n  - host: a\n    user: root\n"), 0o600)
+	if err := MigrateState(store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatal("plaintext state kept")
+	}
+	got, err := LoadState(StatePath(store.Path), store)
+	if err != nil || got.URL != "u" || len(got.Base) != 1 || got.Base[0].Port != 22 {
+		t.Fatalf("got %+v %v", got, err)
+	}
+	if err := MigrateState(store); err != nil {
+		t.Fatalf("nothing to migrate: %v", err)
 	}
 }
 

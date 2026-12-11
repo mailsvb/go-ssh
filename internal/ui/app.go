@@ -32,9 +32,13 @@ type App struct {
 	w  *app.Window
 	th *material.Theme
 
-	store   config.Store
+	// store is the open config file, nil until it is unlocked.
+	store   *config.Store
 	cfg     *config.Config
 	cfgPath string
+	// loc is where the config file lives; lock asks for its password.
+	loc  config.Location
+	lock lockState
 
 	form    *connectForm
 	overlay *hostKeyOverlay
@@ -68,16 +72,18 @@ type App struct {
 // Run drives the window until it is closed.
 func Run(w *app.Window) error {
 	a := &App{w: w, th: newTheme(), form: newConnectForm(), cfg: &config.Config{}, active: -1, native: native.New(w)}
-	if p, err := config.ResolvePath(); err != nil {
+	if loc, err := config.Locate(); err != nil {
 		a.setStatus("Cannot locate config file: "+err.Error(), true)
 	} else {
-		a.store = config.Store{Path: p}
-		a.cfgPath = p
-		if c, err := a.store.Load(); err != nil {
-			a.setStatus(err.Error(), true)
-		} else {
-			a.cfg = c
-			a.startSync()
+		a.loc = loc
+		a.cfgPath = loc.Path()
+		switch loc.State {
+		case config.Encrypted:
+			a.openLock(lockUnlock)
+		case config.Plain:
+			a.openLock(lockMigrate)
+		default:
+			a.openLock(lockCreate)
 		}
 	}
 

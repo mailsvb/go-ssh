@@ -67,7 +67,7 @@ func (tv *terminalView) startKeyCheck() {
 
 // setupKeyLogin creates a key pair for tv's connection, adds the public key
 // to the server's authorized_keys, checks that it logs in, and stores the
-// private key in config.yaml next to the password.
+// private key in the config file next to the password.
 func (a *App) setupKeyLogin(tv *terminalView) {
 	if tv.keyLogin != keySupported {
 		return
@@ -101,7 +101,7 @@ func (a *App) setupKeyLogin(tv *terminalView) {
 				// Without the private key stored, the key on the server is
 				// of no use: take it away again.
 				tv.keyLogin = keySupported
-				a.tabs.notify("SSH login setup failed: cannot save config.yaml: "+err.Error(), true)
+				a.tabs.notify("SSH login setup failed: cannot save the config file: "+err.Error(), true)
 				go func() {
 					ctx, cancel := context.WithTimeout(tv.ctx, keyCheckTimeout)
 					defer cancel()

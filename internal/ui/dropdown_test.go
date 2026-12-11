@@ -62,6 +62,42 @@ func TestDropdownPick(t *testing.T) {
 	}
 }
 
+func TestDropdownDelete(t *testing.T) {
+	r := new(input.Router)
+	d := &dropdown{items: []string{"a@h:22", "b@h:22"}, deletable: true}
+	picked := -1
+	dims := dropdownFrame(r, d, &picked)
+	click(r, f32.Pt(50, float32(dims.Size.Y/2)))
+	dropdownFrame(r, d, &picked)
+	dropdownFrame(r, d, &picked)
+	rowY := float32(dims.Size.Y + 6 + 6 + 15)
+	// The trash button sits at the right end of the first row; probe for it
+	// from the right, where nothing else is.
+	for x := float32(399); x > 300 && d.confirm != 0; x -= 2 {
+		click(r, f32.Pt(x, rowY))
+		dropdownFrame(r, d, &picked)
+		dropdownFrame(r, d, &picked)
+	}
+	if d.confirm != 0 || picked != -1 || !d.open {
+		t.Fatalf("confirm=%d picked=%d open=%v", d.confirm, picked, d.open)
+	}
+	// Probe from the left for the Delete button, which comes before Keep.
+	for x := float32(150); x < 400; x += 4 {
+		click(r, f32.Pt(x, rowY))
+		dropdownFrame(r, d, &picked)
+		if i, ok := d.deleted(layout.Context{Source: r.Source()}); ok {
+			if i != 0 || picked != -1 {
+				t.Fatalf("deleted %d, picked %d", i, picked)
+			}
+			return
+		}
+		if d.confirm != 0 {
+			t.Fatalf("question closed at x=%v without deleting", x)
+		}
+	}
+	t.Fatal("no delete button found")
+}
+
 func TestConnectFormPickSaved(t *testing.T) {
 	r := new(input.Router)
 	a := &App{th: newTheme(), form: newConnectForm(), cfg: &config.Config{Connections: []config.Connection{

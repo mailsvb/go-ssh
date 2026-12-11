@@ -13,9 +13,16 @@ import (
 	"go-ssh/internal/config"
 )
 
-// StateFile is kept next to config.yaml. It holds the connections as last
-// synced, with their secrets, so it is as private as config.yaml itself.
-const StateFile = "sync-state.yaml"
+// StateFile is kept next to the config file. It holds the connections as
+// last synced, with their secrets, so it is encrypted like the config.
+const StateFile = "sync-state.enc"
+
+// LegacyStateFile is the plaintext state of older versions, read only to
+// migrate it.
+const LegacyStateFile = "sync-state.yaml"
+
+// stateMagic marks the encrypted state file; see package seal.
+const stateMagic = "GOSSHSTATE1"
 
 // State is what this device knows about the remote file.
 type State struct {
@@ -36,8 +43,14 @@ func StatePath(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), StateFile)
 }
 
-// LoadState reads the state; a missing file is an empty state.
-func LoadState(path string) (*State, error) {
+// LegacyStatePath returns the plaintext state file of older versions.
+func LegacyStatePath(configPath string) string {
+	return filepath.Join(filepath.Dir(configPath), LegacyStateFile)
+}
+
+// LoadState reads the state, encrypted with the config's password; a
+// missing file is an empty state.
+func LoadState(path string, store *config.Store) (*State, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return &State{}, nil
@@ -45,6 +58,14 @@ func LoadState(path string) (*State, error) {
 	if err != nil {
 		return nil, err
 	}
+	plain, err := store.Open(stateMagic, data)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", filepath.Base(path), err)
+	}
+	return parseState(plain, path)
+}
+
+func parseState(data []byte, path string) (*State, error) {
 	var s State
 	if err := yaml.Unmarshal(data, &s); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
@@ -53,11 +74,43 @@ func LoadState(path string) (*State, error) {
 	return &s, nil
 }
 
-// SaveState writes the state atomically, readable by the owner only.
-func SaveState(path string, s *State) error {
+// SaveState writes the state encrypted and atomically, readable by the
+// owner only.
+func SaveState(path string, store *config.Store, s *State) error {
 	data, err := config.Marshal(s)
 	if err != nil {
 		return err
 	}
-	return config.WriteFileAtomic(path, data)
+	sealed, err := store.Seal(stateMagic, data)
+	if err != nil {
+		return err
+	}
+	return config.WriteFileAtomic(path, sealed)
+}
+
+// MigrateState encrypts the plaintext state of an older version next to
+// the config file of store, unless an encrypted one is there already, and
+// removes the plaintext. A state that cannot be read is dropped: the next
+// sync then merges without it and loses nothing.
+func MigrateState(store *config.Store) error {
+	legacy := LegacyStatePath(store.Path)
+	data, err := os.ReadFile(legacy)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	path := StatePath(store.Path)
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		if st, err := parseState(data, legacy); err == nil {
+			if err := SaveState(path, store, st); err != nil {
+				return err
+			}
+			if _, err := LoadState(path, store); err != nil {
+				return err
+			}
+		}
+	}
+	return config.RemoveIfExists(legacy)
 }

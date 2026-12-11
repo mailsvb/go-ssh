@@ -209,3 +209,24 @@ func closeIcon(gtx layout.Context, s int, c color.NRGBA) {
 		p.LineTo(f32.Pt(f*0.22, f*0.78))
 	})
 }
+
+// trashIcon is a bin with a lid: "delete".
+func trashIcon(gtx layout.Context, s int, c color.NRGBA) {
+	f := float32(s)
+	strokePath(gtx, iconStroke(gtx), c, func(p *clip.Path) {
+		p.MoveTo(f32.Pt(f*0.14, f*0.26))
+		p.LineTo(f32.Pt(f*0.86, f*0.26))
+		p.MoveTo(f32.Pt(f*0.38, f*0.26))
+		p.LineTo(f32.Pt(f*0.38, f*0.12))
+		p.LineTo(f32.Pt(f*0.62, f*0.12))
+		p.LineTo(f32.Pt(f*0.62, f*0.26))
+		p.MoveTo(f32.Pt(f*0.24, f*0.26))
+		p.LineTo(f32.Pt(f*0.30, f*0.88))
+		p.LineTo(f32.Pt(f*0.70, f*0.88))
+		p.LineTo(f32.Pt(f*0.76, f*0.26))
+		p.MoveTo(f32.Pt(f*0.44, f*0.42))
+		p.LineTo(f32.Pt(f*0.44, f*0.72))
+		p.MoveTo(f32.Pt(f*0.56, f*0.42))
+		p.LineTo(f32.Pt(f*0.56, f*0.72))
+	})
+}

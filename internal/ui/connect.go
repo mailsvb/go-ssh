@@ -175,6 +175,9 @@ func (a *App) chooseKeyFile() {
 // layoutConnect draws the centered connect card. submit is called when the
 // user asks to connect with complete input.
 func (a *App) layoutConnect(gtx layout.Context) layout.Dimensions {
+	if a.lock.mode != lockNone {
+		return a.layoutLock(gtx)
+	}
 	f := a.form
 
 	if !f.focusOnce {
@@ -211,6 +214,15 @@ func (a *App) layoutConnect(gtx layout.Context) layout.Dimensions {
 	if f.clearKey.Clicked(gtx) {
 		f.setKey(nil)
 	}
+	if idx, ok := f.saved.deleted(gtx); ok && idx < len(a.cfg.Connections) {
+		c := a.cfg.Connections[idx]
+		a.cfg.Delete(c.User, c.Host, c.Port)
+		if err := a.saveConfig(); err != nil {
+			a.setStatus("Cannot save the config file: "+err.Error(), true)
+		} else {
+			a.setStatus("Deleted "+c.Label()+".", false)
+		}
+	}
 	if idx, ok := f.saved.selected(gtx); ok && idx < len(a.cfg.Connections) {
 		if err := f.fill(a.cfg.Connections[idx]); err != nil {
 			a.setStatus(err.Error(), true)
@@ -230,6 +242,16 @@ func (a *App) layoutConnect(gtx layout.Context) layout.Dimensions {
 
 	paintBg(gtx, colBg)
 	defer f.saved.layoutScrim(gtx)
+	return layoutCard(gtx, &f.scroll, func(gtx layout.Context) layout.Dimensions {
+		if a.sync.form.open {
+			return a.syncContent(gtx)
+		}
+		return a.formContent(gtx, complete)
+	})
+}
+
+// layoutCard draws content on the centered card of the start screens.
+func layoutCard(gtx layout.Context, scroll *layout.List, content layout.Widget) layout.Dimensions {
 	card := func(gtx layout.Context) layout.Dimensions {
 		margin, pad := gtx.Dp(32), unit.Dp(32)
 		if mobile {
@@ -244,12 +266,7 @@ func (a *App) layoutConnect(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min.Y = 0
 
 		m := op.Record(gtx.Ops)
-		dims := layout.UniformInset(pad).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			if a.sync.form.open {
-				return a.syncContent(gtx)
-			}
-			return a.formContent(gtx, complete)
-		})
+		dims := layout.UniformInset(pad).Layout(gtx, content)
 		call := m.Stop()
 		shadow(gtx, dims.Size, 18)
 		fillRRect(gtx, dims.Size, 18, colSurface)
@@ -257,7 +274,7 @@ func (a *App) layoutConnect(gtx layout.Context) layout.Dimensions {
 		call.Add(gtx.Ops)
 		return dims
 	}
-	return centerOrScroll(gtx, &f.scroll, card)
+	return centerOrScroll(gtx, scroll, card)
 }
 
 func (a *App) formContent(gtx layout.Context, complete bool) layout.Dimensions {
@@ -282,6 +299,7 @@ func (a *App) formContent(gtx layout.Context, complete bool) layout.Dimensions {
 			items[i] = c.Label()
 		}
 		f.saved.items = items
+		f.saved.deletable = true
 		children = append(children,
 			layout.Rigid(fieldLabel(th, "Saved connections")),
 			vspace(6),
@@ -337,7 +355,7 @@ func (a *App) formContent(gtx layout.Context, complete bool) layout.Dimensions {
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						layout.Rigid(label(th, 14, colText, "Store connection").Layout),
-						layout.Rigid(label(th, 12, colMuted, "Saves login and pinned host key to config.yaml").Layout),
+						layout.Rigid(label(th, 12, colMuted, "Saves login and pinned host key, encrypted").Layout),
 					)
 				}),
 				hspace(12),
@@ -385,8 +403,9 @@ func (a *App) formContent(gtx layout.Context, complete bool) layout.Dimensions {
 		})
 	}))
 
-	if a.cfgPath != "" {
-		children = append(children, vspace(18), layout.Rigid(divider), vspace(14), layout.Rigid(a.syncRow))
+	if a.store != nil {
+		children = append(children, vspace(18), layout.Rigid(divider), vspace(14), layout.Rigid(a.syncRow),
+			vspace(10), layout.Rigid(a.passwordRow))
 	}
 
 	// On phones the file sits in the app's sandbox, out of the user's reach.

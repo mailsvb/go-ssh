@@ -1,21 +1,25 @@
-// Package config loads and saves the single config.yaml file that holds
-// every stored SSH connection.
+// Package config loads and saves the single config file that holds every
+// stored SSH connection. The file is encrypted with the app password; a
+// plaintext config.yaml of an older version is read once to migrate it.
 package config
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
 
-// FileName is the name of the configuration file.
-const FileName = "config.yaml"
+// FileName is the name of the encrypted configuration file.
+const FileName = "config.enc"
+
+// LegacyFileName is the plaintext configuration file of older versions,
+// read only to migrate it.
+const LegacyFileName = "config.yaml"
 
 // AppDir is the directory name used below the OS user config dir.
 const AppDir = "go-ssh"
@@ -106,19 +110,42 @@ type SyncSettings struct {
 	URL string `yaml:"url"`
 	// Token is the bearer token the server accepts for URL.
 	Token string `yaml:"token,omitempty"`
-	// Passphrase encrypts the remote file; every device uses the same one.
+	// Passphrase is the separate sync passphrase of older versions. It is
+	// only read from a legacy config.yaml; the app password encrypts the
+	// remote file now.
 	Passphrase string `yaml:"passphrase,omitempty"`
+	// LegacyPassphrases are earlier passwords of the remote file, kept until
+	// a sync has encrypted the file with the app password.
+	LegacyPassphrases []string `yaml:"legacy_passphrases,omitempty"`
 	// CertSHA256, if set, pins the server's TLS certificate by the SHA-256
 	// of its DER form (hex), for a server with a self-signed certificate.
 	CertSHA256 string `yaml:"cert_sha256,omitempty"`
 }
 
-// Enabled reports whether s is complete enough to sync with.
-func (s *SyncSettings) Enabled() bool {
-	return s != nil && s.URL != "" && s.Passphrase != ""
+// AddLegacy remembers p as an earlier password of the remote file.
+func (s *SyncSettings) AddLegacy(p string) {
+	if p != "" && !slices.Contains(s.LegacyPassphrases, p) {
+		s.LegacyPassphrases = append(s.LegacyPassphrases, p)
+	}
 }
 
-// Config is the content of config.yaml.
+// DropLegacy forgets the earlier passwords in done, once the remote file
+// opens with the app password.
+func (s *SyncSettings) DropLegacy(done []string) {
+	s.LegacyPassphrases = slices.DeleteFunc(s.LegacyPassphrases, func(p string) bool {
+		return slices.Contains(done, p)
+	})
+	if len(s.LegacyPassphrases) == 0 {
+		s.LegacyPassphrases = nil
+	}
+}
+
+// Enabled reports whether s is complete enough to sync with.
+func (s *SyncSettings) Enabled() bool {
+	return s != nil && s.URL != ""
+}
+
+// Config is the content of the config file.
 type Config struct {
 	Connections []Connection  `yaml:"connections"`
 	Sync        *SyncSettings `yaml:"sync,omitempty"`
@@ -146,6 +173,30 @@ func (c *Config) Upsert(conn Connection) {
 	c.Connections = append(c.Connections, conn)
 }
 
+// Delete removes the entry for user, host and port and reports whether
+// there was one.
+func (c *Config) Delete(user, host string, port int) bool {
+	key := Connection{User: user, Host: host, Port: port}
+	for i, e := range c.Connections {
+		if e.Same(key) {
+			c.Connections = append(c.Connections[:i:i], c.Connections[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// Clone returns a deep copy of c.
+func (c *Config) Clone() *Config {
+	out := &Config{Connections: CloneConnections(c.Connections)}
+	if c.Sync != nil {
+		s := *c.Sync
+		s.LegacyPassphrases = slices.Clone(s.LegacyPassphrases)
+		out.Sync = &s
+	}
+	return out
+}
+
 // Edit lets f change the entry for user, host and port, appending a new
 // entry if there is none. f only sets the fields it owns, so the others
 // (a stored key next to a password, the pinned host key) are kept.
@@ -161,54 +212,6 @@ func (c *Config) Edit(user, host string, port int, f func(*Connection)) {
 	c.Connections = append(c.Connections, key)
 }
 
-// Store couples a Config with the file it was read from.
-type Store struct {
-	Path string
-}
-
-// ResolvePath returns the config file to use: config.yaml next to the
-// executable if it exists, otherwise <UserConfigDir>/go-ssh/config.yaml.
-func ResolvePath() (string, error) {
-	exe, err := os.Executable()
-	if err == nil {
-		if real, err := filepath.EvalSymlinks(exe); err == nil {
-			exe = real
-		}
-	}
-	userDir, uerr := os.UserConfigDir()
-	return resolve(exe, userDir, err, uerr)
-}
-
-func resolve(exe, userDir string, exeErr, userErr error) (string, error) {
-	if exeErr == nil {
-		p := filepath.Join(filepath.Dir(exe), FileName)
-		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
-			return p, nil
-		}
-	}
-	if userErr != nil {
-		return "", fmt.Errorf("locate user config dir: %w", userErr)
-	}
-	return filepath.Join(userDir, AppDir, FileName), nil
-}
-
-// Load reads the config. A missing file yields an empty config.
-func (s Store) Load() (*Config, error) {
-	data, err := os.ReadFile(s.Path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return &Config{}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var c Config
-	if err := yaml.Unmarshal(data, &c); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", s.Path, err)
-	}
-	DefaultPorts(c.Connections)
-	return &c, nil
-}
-
 // DefaultPorts sets port 22 on the connections that have none.
 func DefaultPorts(list []Connection) {
 	for i := range list {
@@ -218,16 +221,7 @@ func DefaultPorts(list []Connection) {
 	}
 }
 
-// Save writes the config atomically with 0600 permissions.
-func (s Store) Save(c *Config) error {
-	data, err := Marshal(c)
-	if err != nil {
-		return err
-	}
-	return WriteFileAtomic(s.Path, data)
-}
-
-// Marshal encodes v as YAML the way config.yaml is written.
+// Marshal encodes v as YAML the way the config is written.
 func Marshal(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)

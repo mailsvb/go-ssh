@@ -85,7 +85,7 @@ Details:
 
 - go-ssh first tries `sudo -n` (no password), then the password you logged
   in with. If neither works, the panel asks for the sudo password. It is
-  kept in memory for that session only, never written to `config.yaml`.
+  kept in memory for that session only, never written to the config file.
   **Not now** keeps listing as the login user until you leave the root shell.
 - Saving as root writes the file in place too, so a file owned by
   `www-data:www-data 0640` stays exactly that. The password is sent to

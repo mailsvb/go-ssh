@@ -25,8 +25,9 @@ Written in Go with [Gio](https://gioui.org).
   No agents, no daemons, no plugins.
 - **One app, every device.** The same client on your Mac, your Windows box,
   your iPhone and your Android phone, with connections synced between them.
-- **Your secrets stay yours.** Synced connections are encrypted on the
-  device; the sync server only ever sees ciphertext.
+- **Your secrets stay yours.** Stored connections are encrypted with your
+  app password, on disk and in sync; the sync server only ever sees
+  ciphertext.
 
 ## Where it runs
 
@@ -138,20 +139,22 @@ iOS, Android and the app icons are covered in the [build guide](docs/building.md
 | [Using go-ssh](docs/usage.md) | Tabs, scrollback, keyboard, mouse, phones and tablets |
 | [Files panel](docs/files-panel.md) | Directory tracking, transfers, the editor, root shells |
 | [SSH keys](docs/ssh-keys.md) | Key formats, key login, Setup SSH login |
-| [Configuration](docs/configuration.md) | Where `config.yaml` lives and what it holds |
+| [Configuration](docs/configuration.md) | Where the encrypted config lives, the app password, migration |
 | [Sync](docs/sync.md) | Setting up encrypted sync through go-fs |
 
-> [!WARNING]
-> `config.yaml` stores passwords, keys and key passphrases in **plain text**
-> (file mode `0600`). Keep it private. Synced copies are encrypted; the local
-> file is not.
+> [!NOTE]
+> Passwords, keys and key passphrases are stored in `config.enc`, encrypted
+> with an app password you enter at every start (scrypt +
+> XChaCha20-Poly1305). The same password encrypts the synced file. It cannot
+> be recovered if you forget it.
 
 ## Project layout
 
 ```
 main.go                 window setup (starts maximized)
-internal/config         config.yaml load/save/path resolution
+internal/config         encrypted config load/save, path resolution, migration
 internal/configsync     encrypted sync of connections through go-fs
+internal/seal           password-based file encryption (scrypt, XChaCha20)
 internal/conn           one connection's services: shell, exec, file access,
                         root through sudo (root SFTP), channel budget
 internal/hostkey        fingerprints and randomart

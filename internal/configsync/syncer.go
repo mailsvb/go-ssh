@@ -33,13 +33,19 @@ type Result struct {
 	Conflicts []Conflict
 	// State is the new sync state, to be saved once Connections are stored.
 	State *State
+	// Rekeyed says the remote file was opened with the legacy passphrase
+	// and written again with the password.
+	Rekeyed bool
 }
 
 // Sync merges the local connections with the remote file and writes the
-// result back if the remote file lacks anything. st is the state of the
-// last sync; it is not changed. The remote file is never written when it
-// cannot be decrypted.
-func Sync(ctx context.Context, s config.SyncSettings, local []config.Connection, st *State) (*Result, error) {
+// result back if the remote file lacks anything. password is the app
+// password, which encrypts the remote file. If the file opens only with
+// one of s.LegacyPassphrases, it is written again with password. st is the state of
+// the last sync; it is not changed. The remote file is never written when
+// it cannot be decrypted. On success the remote file opens with password,
+// so the legacy passphrases are no longer needed.
+func Sync(ctx context.Context, s config.SyncSettings, password string, local []config.Connection, st *State) (*Result, error) {
 	if !s.Enabled() {
 		return nil, errors.New("sync is not set up")
 	}
@@ -58,8 +64,16 @@ func Sync(ctx context.Context, s config.SyncSettings, local []config.Connection,
 		}
 		var remote []config.Connection
 		var salt []byte
+		rekey := false
 		if data != nil {
-			plain, sl, err := Open(data, s.Passphrase)
+			plain, sl, err := Open(data, password)
+			for _, old := range s.LegacyPassphrases {
+				if !errors.Is(err, ErrDecrypt) || old == password {
+					continue
+				}
+				plain, _, err = Open(data, old)
+				sl, rekey = nil, err == nil // a new salt for the new password
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -76,12 +90,12 @@ func Sync(ctx context.Context, s config.SyncSettings, local []config.Connection,
 
 		merged, conflicts := Merge(base, local, remote)
 		res := &Result{Connections: merged, Conflicts: conflicts}
-		if data == nil || !SameSet(merged, remote) {
+		if data == nil || rekey || !SameSet(merged, remote) {
 			plain, err := config.Marshal(payload{Version: payloadVersion, Connections: merged})
 			if err != nil {
 				return nil, err
 			}
-			sealed, err := Seal(plain, s.Passphrase, salt)
+			sealed, err := Seal(plain, password, salt)
 			if err != nil {
 				return nil, err
 			}
@@ -92,10 +106,25 @@ func Sync(ctx context.Context, s config.SyncSettings, local []config.Connection,
 			if err != nil {
 				return nil, err
 			}
-			res.Uploaded = true
+			res.Uploaded, res.Rekeyed = true, rekey
 		}
 		res.State = &State{URL: s.URL, ETag: etag, Synced: time.Now(), Base: config.CloneConnections(merged)}
 		return res, nil
 	}
 	return nil, fmt.Errorf("%w %d times in a row; try again later", ErrConflict, attempts)
+}
+
+// Probe reports whether the remote file opens with password, without
+// changing it. A missing remote file opens with any password.
+func Probe(ctx context.Context, s config.SyncSettings, password string) error {
+	c, err := newClient(s)
+	if err != nil {
+		return err
+	}
+	data, _, err := c.get(ctx)
+	if err != nil || data == nil {
+		return err
+	}
+	_, _, err = Open(data, password)
+	return err
 }

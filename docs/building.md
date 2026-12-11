@@ -8,6 +8,7 @@ devices yet, see [Phones and tablets](usage.md#phones-and-tablets)).
 ```bash
 make mac       # dist/go-ssh-darwin-arm64
 make mac-app   # dist/go-ssh.app (bundle around the arm64 binary)
+make mac-release MAC_IDENTITY="go-ssh Self-Signed"  # signed app + dist/go-ssh-<VERSION>-macos-arm64.dmg
 make windows   # dist/go-ssh-windows-amd64.exe (cross-compiles from macOS)
 make ios-sim   # dist/ios-sim/go-ssh.app for the iOS Simulator (Apple Silicon)
 make ios       # dist/ios/go-ssh.app + dist/go-ssh.ipa, signed for an iPhone
@@ -38,6 +39,69 @@ needs `rsvg-convert` (`brew install librsvg`) and macOS `iconutil`:
 The generated files are committed, so the builds themselves need none of
 these tools. The bare `dist/go-ssh-darwin-arm64` binary carries no icon:
 a plain macOS executable has no place for one, so use `make mac-app`.
+
+## Releasing (macOS)
+
+Releases are built on GitHub by the **Release macOS** workflow
+(`.github/workflows/release-macos.yml`). It tests, builds `go-ssh.app` for
+Apple Silicon, signs app and disk image with a self-signed certificate, and
+publishes `go-ssh-<version>-macos-arm64.dmg` with its SHA-256 as release
+`v<version>`. The tag is created by the release; nothing is committed.
+
+A self-signed certificate doesn't get past Gatekeeper (users approve the app
+once, see the README), but it gives every release the same identity, so
+macOS keeps the app's permissions across updates. Use the same certificate
+for every release.
+
+### The certificate (once)
+
+Either in Keychain Access › Certificate Assistant › Create a Certificate:
+name `go-ssh Self-Signed`, Identity Type *Self-Signed Root*, Certificate
+Type *Code Signing*, tick *Let me override defaults* and set the validity to
+3650 days. Then export the certificate together with its private key as
+`go-ssh-signing.p12`, with a password.
+
+Or with OpenSSL:
+
+```bash
+openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -subj "/CN=go-ssh Self-Signed" -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning" -keyout key.pem -out cert.pem
+```
+
+```bash
+openssl pkcs12 -export -legacy -inkey key.pem -in cert.pem -name "go-ssh Self-Signed" -out go-ssh-signing.p12
+```
+
+`-legacy` matters with OpenSSL 3 and later: macOS `security import` can't
+read the newer .p12 encryption. Keep the .p12 and its password somewhere
+safe and delete `key.pem`.
+
+### The secrets (once)
+
+In the repository's Settings › Secrets and variables › Actions, add:
+
+- `MACOS_CERT_P12`: the .p12 as base64, from `base64 -i go-ssh-signing.p12 | pbcopy`
+- `MACOS_CERT_PASSWORD`: its export password
+
+### A release
+
+Actions › **Release macOS** › Run workflow, enter the version without the
+`v` (`0.2.0`, or `0.2.0-rc.1` with *pre-release* ticked). The run fails
+early if the version is malformed or its tag exists. The bundle's
+`CFBundleVersion` is the workflow's run number.
+
+### Locally
+
+`make mac-release` does the same on your Mac, with any code-signing identity
+in your keychain (`security find-identity -p codesigning` lists them; a
+self-signed one shows as not trusted, which codesign doesn't mind):
+
+```bash
+make mac-release VERSION=0.2.0 MAC_IDENTITY="go-ssh Self-Signed"
+```
+
+`MAC_KEYCHAIN=<path>` picks a keychain outside the search list, `BUILD`
+sets `CFBundleVersion`. `make mac-sign` and `make mac-dmg` are the steps on
+their own.
 
 ## Sideloading onto an iPhone
 

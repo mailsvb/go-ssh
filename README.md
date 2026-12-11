@@ -111,6 +111,25 @@ a session's history for your incident notes.
 
 ## Quick start
 
+### Install on macOS
+
+Download `go-ssh-<version>-macos-arm64.dmg` from
+[Releases](https://github.com/mailsvb/go-ssh/releases), open it and drag
+**go-ssh** onto **Applications**.
+
+The app is signed with a self-signed certificate, not by Apple, so macOS
+blocks it on the first launch: open **System Settings › Privacy & Security**
+and click **Open Anyway** next to go-ssh. Or clear the download mark once:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/go-ssh.app
+```
+
+Updates replace the app in place. Since every release carries the same
+signature, macOS keeps its file and network permissions across updates.
+
+### Build from source
+
 Requires **Go 1.27+**. The macOS build also needs the Xcode command line tools.
 
 ```bash
@@ -135,7 +154,7 @@ iOS, Android and the app icons are covered in the [build guide](docs/building.md
 
 | Guide | What's inside |
 |---|---|
-| [Building](docs/building.md) | All `make` targets, app icons, sideloading onto an iPhone |
+| [Building](docs/building.md) | All `make` targets, app icons, macOS releases, sideloading onto an iPhone |
 | [Using go-ssh](docs/usage.md) | Tabs, scrollback, keyboard, mouse, phones and tablets |
 | [Files panel](docs/files-panel.md) | Directory tracking, transfers, the editor, root shells |
 | [SSH keys](docs/ssh-keys.md) | Key formats, key login, Setup SSH login |

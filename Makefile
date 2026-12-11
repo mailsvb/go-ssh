@@ -1,7 +1,13 @@
 APP     := go-ssh
-VERSION := 0.1.0
+VERSION ?= 0.1.0
+BUILD   ?= 1
 DIST    := dist
 LDFLAGS := -s -w
+
+# Bundle ID of the macOS app and the mobile builds. APPID must be a valid Java
+# package name for Android, and for an iPhone build unique at Apple (a free
+# Personal Team registers it).
+APPID   ?= de.bsgl.gossh
 
 # App icons. assets/logo.svg is the desktop icon, assets/logo-mobile.svg the
 # full-bleed variant that iOS and Android mask themselves. `make icons`
@@ -12,7 +18,7 @@ MOBILE_ICON := assets/appicon-mobile.png
 IOS_ASSETS  := packaging/ios/Assets.xcassets
 WINRES      ?= go run github.com/tc-hib/go-winres@v0.3.3
 
-.PHONY: all mac mac-app windows ios ios-install ios-sim android icons test run clean
+.PHONY: all mac mac-app mac-sign mac-dmg mac-release windows ios ios-install ios-sim android icons test run clean
 
 all: mac windows
 
@@ -26,17 +32,49 @@ mac-app: mac
 	mkdir -p $(DIST)/$(APP).app/Contents/MacOS
 	mkdir -p $(DIST)/$(APP).app/Contents/Resources
 	cp packaging/macos/Info.plist $(DIST)/$(APP).app/Contents/Info.plist
+	plutil -replace CFBundleIdentifier -string $(APPID) $(DIST)/$(APP).app/Contents/Info.plist
+	plutil -replace CFBundleShortVersionString -string $(VERSION) $(DIST)/$(APP).app/Contents/Info.plist
+	plutil -replace CFBundleVersion -string $(BUILD) $(DIST)/$(APP).app/Contents/Info.plist
 	cp packaging/macos/AppIcon.icns $(DIST)/$(APP).app/Contents/Resources/AppIcon.icns
 	cp $(DIST)/$(APP)-darwin-arm64 $(DIST)/$(APP).app/Contents/MacOS/$(APP)
+
+# Signs go-ssh.app with a code-signing certificate from the keychain, such as
+# a self-signed one (see docs/building.md#releasing-macos). MAC_IDENTITY is
+# its name or SHA-1 hash; MAC_KEYCHAIN optionally names the keychain that
+# holds it, if that is not in the search list. No hardened runtime: that only matters for
+# notarization, which a self-signed certificate cannot get.
+MAC_IDENTITY ?=
+MAC_KEYCHAIN ?=
+CODESIGN     = codesign --force --timestamp=none --sign "$(MAC_IDENTITY)" $(if $(MAC_KEYCHAIN),--keychain "$(MAC_KEYCHAIN)")
+mac-sign: mac-app
+	@test -n "$(MAC_IDENTITY)" || { echo 'usage: make mac-sign MAC_IDENTITY="<certificate name or SHA-1>" (see: security find-identity -p codesigning)' >&2; exit 1; }
+	$(CODESIGN) $(DIST)/$(APP).app
+	codesign --verify --strict --verbose=2 $(DIST)/$(APP).app
+
+# Signed disk image with the app and an Applications link to drag it onto.
+MAC_DMG := $(DIST)/$(APP)-$(VERSION)-macos-arm64.dmg
+DMG_DIR := $(DIST)/dmg
+mac-dmg: mac-sign
+	rm -rf $(DMG_DIR) $(MAC_DMG)
+	mkdir -p $(DMG_DIR)
+	cp -R $(DIST)/$(APP).app $(DMG_DIR)/
+	ln -s /Applications $(DMG_DIR)/Applications
+	hdiutil create -volname $(APP) -fs HFS+ -format UDZO -ov -srcfolder $(DMG_DIR) $(MAC_DMG)
+	rm -rf $(DMG_DIR)
+	$(CODESIGN) $(MAC_DMG)
+	codesign --verify --strict --verbose=2 $(MAC_DMG)
+
+# The macOS release: signed app and disk image. The GitHub workflow
+# .github/workflows/release-macos.yml runs this with VERSION and BUILD set.
+mac-release: mac-dmg
+	@echo "Built $(MAC_DMG)"
 
 # Windows x86_64 (Gio's Windows backend is pure Go, so this cross-compiles).
 # The icon comes from rsrc_windows_*.syso, which go build links on its own.
 windows:
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS) -H windowsgui" -o $(DIST)/$(APP)-windows-amd64.exe .
 
-# Mobile builds. APPID must be a valid Java package name for Android, and
-# for an iPhone build unique at Apple (a free Personal Team registers it).
-APPID   ?= de.bsgl.gossh
+# Mobile builds (APPID: see the top).
 IOS_MIN := 15.0
 GOGIO   ?= go run gioui.org/cmd/gogio@v0.10.3
 

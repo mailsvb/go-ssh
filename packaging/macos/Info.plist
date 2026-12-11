@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleExecutable</key><string>go-ssh</string>
-	<key>CFBundleIdentifier</key><string>local.go-ssh</string>
+	<key>CFBundleIdentifier</key><string>de.bsgl.gossh</string>
 	<key>CFBundleName</key><string>go-ssh</string>
 	<key>CFBundleDisplayName</key><string>go-ssh</string>
 	<key>CFBundleIconFile</key><string>AppIcon</string>
@@ -12,5 +12,6 @@
 	<key>CFBundleVersion</key><string>1</string>
 	<key>LSMinimumSystemVersion</key><string>12.0</string>
 	<key>NSHighResolutionCapable</key><true/>
+	<key>NSLocalNetworkUsageDescription</key><string>go-ssh connects to SSH servers on your local network.</string>
 </dict>
 </plist>

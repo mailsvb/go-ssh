@@ -7,7 +7,8 @@ import (
 	"go-ssh/internal/term"
 )
 
-// cellPos is a screen cell (column X, row Y).
+// cellPos is a cell (column X, row Y). Y counts the rows of a snapshot, or
+// absolute lines (see term.Snapshot.Top) where that is noted.
 type cellPos struct{ X, Y int }
 
 // before reports whether p comes before q in reading order.
@@ -25,6 +26,13 @@ func newRange(a, b cellPos) selRange {
 		a, b = b, a
 	}
 	return selRange{a, b}
+}
+
+// shift moves r down by dy rows, e.g. from snapshot rows to absolute lines.
+func (r selRange) shift(dy int) selRange {
+	r.start.Y += dy
+	r.end.Y += dy
+	return r
 }
 
 // blankCell reports whether c shows nothing: a space or an empty cell.
@@ -201,12 +209,14 @@ func (r selRange) span(y, cols int) (x0, x1 int, ok bool) {
 // colSpan is a selected column interval on one row, both ends inclusive.
 type colSpan struct{ x0, x1 int }
 
-// selection is a set of text ranges on the visible screen plus the range
-// currently being dragged.
+// selection is a set of text ranges plus the range currently being dragged.
+// All positions are in absolute lines, so they stay on their text when the
+// view scrolls or output arrives.
 type selection struct {
 	ranges   []selRange // finished pieces, in the order they were added
 	texts    []string   // text of each range, captured when it was added
 	dragging bool       // mouse button held, the drag range follows the pointer
+	moved    bool       // the pointer moved since the press: not a plain click
 	anchor   cellPos    // where the drag started
 	head     cellPos    // where the pointer is
 }
@@ -241,7 +251,7 @@ func (s *selection) dropLast() {
 // text joins the text of all ranges, in the order they were added.
 func (s *selection) text() string { return strings.Join(s.texts, "\n") }
 
-// rowSpans returns the highlighted column spans of row y, including the
+// rowSpans returns the highlighted column spans of line y, including the
 // range being dragged. Spans may overlap.
 func (s *selection) rowSpans(y, cols int, out []colSpan) []colSpan {
 	out = out[:0]
@@ -259,48 +269,77 @@ func (s *selection) rowSpans(y, cols int, out []colSpan) []colSpan {
 	return out
 }
 
-// selectionText extracts the text of r from the snapshot. Rows are joined
-// with "\n", except rows that were wrapped because their line was longer than
-// the screen is wide, which are joined directly. Trailing blanks of each line
-// are dropped; there is no trailing newline.
+// selectionText extracts the text of r, in rows of the snapshot. Rows are
+// joined with "\n", except rows that were wrapped because their line was
+// longer than the screen is wide, which are joined directly. Trailing blanks
+// of each line are dropped; there is no trailing newline.
 func selectionText(s *term.Snapshot, r selRange) string {
 	if s.Cols == 0 || s.Rows == 0 {
 		return ""
 	}
-	start, end := r.start, r.end
-	if end.before(start) {
-		start, end = end, start
-	}
-	start.Y = min(max(start.Y, 0), s.Rows-1)
-	end.Y = min(max(end.Y, 0), s.Rows-1)
-	var sb, line strings.Builder
-	for y := start.Y; y <= end.Y; y++ {
-		x0, x1 := 0, s.Cols-1
-		if y == start.Y {
-			x0 = min(max(start.X, 0), s.Cols-1)
+	r = newRange(r.start, r.end)
+	r.start.Y = min(max(r.start.Y, 0), s.Rows-1)
+	r.end.Y = min(max(r.end.Y, 0), s.Rows-1)
+	var b rangeText
+	b.add(s, 0, r)
+	return b.sb.String()
+}
+
+// textChunk is how many lines linesText reads at a time.
+const textChunk = 256
+
+// linesText extracts the text of r, in absolute lines, like selectionText.
+// The range may be longer than the screen; it is read in chunks, as a
+// snapshot of a long history would take a lot of memory.
+func linesText(t *term.Terminal, r selRange) string {
+	var b rangeText
+	var s term.Snapshot
+	for y := max(r.start.Y, 0); y <= r.end.Y; y += s.Rows {
+		t.Lines(&s, y, min(textChunk, r.end.Y-y+1))
+		if s.Rows == 0 || s.Cols == 0 {
+			break
 		}
-		if y == end.Y {
-			x1 = min(max(end.X, 0), s.Cols-1)
+		b.add(&s, y, r)
+	}
+	return b.sb.String()
+}
+
+// rangeText collects the text of a range from one or more snapshots.
+type rangeText struct {
+	sb   strings.Builder
+	line strings.Builder // the current line, over its wrapped rows
+}
+
+// add appends the rows of s that are part of r. Row 0 of s is line first, in
+// the numbering of r.
+func (b *rangeText) add(s *term.Snapshot, first int, r selRange) {
+	for y := max(r.start.Y-first, 0); y < s.Rows && y+first <= r.end.Y; y++ {
+		x0, x1 := 0, s.Cols-1
+		if y+first == r.start.Y {
+			x0 = min(max(r.start.X, 0), s.Cols-1)
+		}
+		last := y+first == r.end.Y
+		if last {
+			x1 = min(max(r.end.X, 0), s.Cols-1)
 		}
 		for x := x0; x <= x1; x++ {
 			c := s.At(x, y)
 			if c.Cont {
 				if x == x0 && x > 0 && s.At(x-1, y).Wide {
 					// Range starts on the second column of a wide character.
-					line.WriteString(s.At(x-1, y).Text())
+					b.line.WriteString(s.At(x-1, y).Text())
 				}
 				continue
 			}
-			line.WriteString(c.Text())
+			b.line.WriteString(c.Text())
 		}
-		if y < end.Y && s.Wraps(y) {
+		if !last && s.Wraps(y) {
 			continue // the line goes on in the next row
 		}
-		sb.WriteString(strings.TrimRight(line.String(), " "))
-		line.Reset()
-		if y < end.Y {
-			sb.WriteByte('\n')
+		b.sb.WriteString(strings.TrimRight(b.line.String(), " "))
+		b.line.Reset()
+		if !last {
+			b.sb.WriteByte('\n')
 		}
 	}
-	return sb.String()
 }

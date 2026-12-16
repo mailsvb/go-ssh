@@ -80,6 +80,7 @@ type terminalView struct {
 
 	// Mouse selection and its "Copy selected" menu.
 	sel           selection
+	drag          selDrag
 	selSpans      []colSpan // scratch for drawSelection
 	selMask       []bool    // scratch for drawSelection
 	menuAt        f32.Point // pointer position where the last piece ended
@@ -337,14 +338,8 @@ func (tv *terminalView) layout(gtx layout.Context, th *material.Theme) layout.Di
 		tv.start(cols, rows)
 	}
 
-	tv.term.Snapshot(&tv.snap, tv.scroll)
+	tv.updateView(gtx)
 	tv.checkLongPress(gtx)
-	if d := tv.snap.HistoryLines - tv.lastHist; d > 0 && tv.scroll > 0 {
-		// Keep the lines being read in place while output arrives.
-		tv.scroll += d
-		tv.term.Snapshot(&tv.snap, tv.scroll)
-	}
-	tv.lastHist, tv.scroll = tv.snap.HistoryLines, tv.snap.Scroll
 	off := op.Offset(image.Pt(pad, pad)).Push(gtx.Ops)
 	tv.drawCells(gtx, th)
 	tv.drawCursor(gtx, th)
@@ -398,6 +393,25 @@ func (tv *terminalView) layout(gtx layout.Context, th *material.Theme) layout.Di
 	return layout.Dimensions{Size: size}
 }
 
+// updateView takes the snapshot to draw. While a selection is dragged it
+// scrolls at the edges and keeps the selection's end under the pointer.
+func (tv *terminalView) updateView(gtx layout.Context) {
+	tv.term.Snapshot(&tv.snap, tv.scroll)
+	if d := tv.snap.HistoryLines - tv.lastHist; d > 0 && tv.scroll > 0 {
+		// Keep the lines being read in place while output arrives.
+		tv.scroll += d
+		tv.term.Snapshot(&tv.snap, tv.scroll)
+	}
+	tv.lastHist, tv.scroll = tv.snap.HistoryLines, tv.snap.Scroll
+	if tv.autoScroll(gtx) {
+		tv.term.Snapshot(&tv.snap, tv.scroll)
+		tv.lastHist, tv.scroll = tv.snap.HistoryLines, tv.snap.Scroll
+	}
+	if tv.sel.dragging && tv.sel.moved {
+		tv.sel.head = tv.lineCellAt(gtx, tv.drag.pos)
+	}
+}
+
 // modal reports whether an overlay covers the terminal.
 func (tv *terminalView) modal() bool { return tv.review != nil || tv.editor != nil }
 
@@ -412,8 +426,7 @@ func (tv *terminalView) openEditor(p string) {
 	tv.app.w.Invalidate()
 }
 
-// setScroll moves the view to n lines above the live screen. The selection
-// refers to screen rows, so it is dropped when the view moves.
+// setScroll moves the view to n lines above the live screen.
 func (tv *terminalView) setScroll(n int) {
 	n = min(max(n, 0), tv.snap.HistoryLines)
 	if tv.snap.AltScreen {
@@ -421,7 +434,7 @@ func (tv *terminalView) setScroll(n int) {
 	}
 	if n != tv.scroll {
 		tv.scroll = n
-		tv.clearSelection()
+		tv.sel.moved = true // the text moves under a held pointer
 	}
 	if n == 0 {
 		tv.scrollRem = 0
@@ -480,7 +493,7 @@ func (tv *terminalView) drawSelection(gtx layout.Context) {
 	}
 	mask := tv.selMask[:cols]
 	for y := 0; y < tv.snap.Rows; y++ {
-		tv.selSpans = tv.sel.rowSpans(y, cols, tv.selSpans)
+		tv.selSpans = tv.sel.rowSpans(tv.snap.Top()+y, cols, tv.selSpans)
 		if len(tv.selSpans) == 0 {
 			continue
 		}
@@ -567,6 +580,13 @@ func (tv *terminalView) cellAt(gtx layout.Context, p f32.Point) cellPos {
 	}
 }
 
+// lineCellAt is cellAt with the row as an absolute line.
+func (tv *terminalView) lineCellAt(gtx layout.Context, p f32.Point) cellPos {
+	c := tv.cellAt(gtx, p)
+	c.Y += tv.snap.Top()
+	return c
+}
+
 func (tv *terminalView) clearSelection() {
 	tv.sel = selection{}
 }
@@ -620,35 +640,47 @@ func (tv *terminalView) handlePointer(gtx layout.Context, e pointer.Event) {
 					r, ok = lineRange(&tv.snap, p.Y)
 				}
 				if ok {
-					tv.rowAdded = tv.sel.add(r, selectionText(&tv.snap, r))
+					tv.rowAdded = tv.sel.add(r.shift(tv.snap.Top()), selectionText(&tv.snap, r))
 					tv.menuAt = e.Position
 				}
 				return
 			}
-			tv.sel.dragging = true
+			p.Y += tv.snap.Top()
+			tv.sel.dragging, tv.sel.moved = true, false
 			tv.sel.anchor, tv.sel.head = p, p
+			tv.drag = selDrag{press: e.Position, pos: e.Position}
 		}
 	case pointer.Drag:
 		if tv.sel.dragging {
-			tv.sel.head = tv.cellAt(gtx, e.Position)
+			tv.dragTo(gtx, e.Position)
 		}
 	case pointer.Release:
 		if !tv.sel.dragging {
 			return
 		}
+		tv.dragTo(gtx, e.Position)
 		tv.sel.dragging = false
-		tv.sel.head = tv.cellAt(gtx, e.Position)
-		if tv.sel.anchor == tv.sel.head {
+		tv.sel.head = tv.lineCellAt(gtx, e.Position)
+		if !tv.sel.moved || tv.sel.anchor == tv.sel.head {
 			// Plain click: keeps an existing selection only with Ctrl/Cmd,
 			// since the press without it already cleared everything.
 			return
 		}
 		r := newRange(tv.sel.anchor, tv.sel.head)
-		tv.sel.add(r, selectionText(&tv.snap, r))
+		tv.sel.add(r, tv.textOf(r))
 		tv.menuAt = e.Position
 	case pointer.Cancel:
 		tv.sel.dragging = false
 	}
+}
+
+// textOf returns the text of r, in absolute lines: as drawn when all of it
+// is in view, otherwise from the history and the current screen.
+func (tv *terminalView) textOf(r selRange) string {
+	if top := tv.snap.Top(); r.start.Y >= top && r.end.Y < top+tv.snap.Rows {
+		return selectionText(&tv.snap, r.shift(-top))
+	}
+	return linesText(tv.term, r)
 }
 
 type runStyle struct {

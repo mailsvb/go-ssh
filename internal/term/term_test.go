@@ -1,7 +1,9 @@
 package term
 
 import (
+	"fmt"
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -125,5 +127,54 @@ func TestResizeCutsWideChar(t *testing.T) {
 	tm.Snapshot(&s, 0)
 	if c := s.At(4, 0); c.Wide || c.Char != ' ' {
 		t.Errorf("cut lead = %+v", c)
+	}
+}
+
+func TestLines(t *testing.T) {
+	tm := New(io.Discard, 10, 3)
+	defer tm.Close()
+	// Small limits so part of the history goes to the file.
+	tm.hist.spillHigh, tm.hist.spillLow = 400, 100
+	write := func(from, to int) {
+		for i := from; i < to; i++ {
+			if i > 0 {
+				tm.Write([]byte("\r\n"))
+			}
+			fmt.Fprintf(tm, "line %d", i)
+		}
+	}
+	check := func(first, n, want int) {
+		t.Helper()
+		var s Snapshot
+		tm.Lines(&s, first, n)
+		if s.Rows != want {
+			t.Fatalf("Lines(%d, %d): %d rows, want %d", first, n, s.Rows, want)
+		}
+		for y := range s.Rows {
+			var sb strings.Builder
+			for x := range s.Cols {
+				sb.WriteString(s.At(x, y).Text())
+			}
+			if got, want := strings.TrimRight(sb.String(), " "), fmt.Sprintf("line %d", first+y); got != want {
+				t.Fatalf("line %d: got %q", first+y, got)
+			}
+		}
+	}
+	write(0, 100)
+	if tm.hist.fileLines == 0 {
+		t.Fatal("history did not spill; the test does not cover the file")
+	}
+	check(0, 100, 100)
+	check(95, 5, 5)   // history and screen
+	check(98, 50, 2)  // ends with the screen
+	check(200, 10, 0) // past the end
+	// Lines keep their number when they leave the screen.
+	write(100, 150)
+	check(95, 5, 5)
+
+	var s Snapshot
+	tm.Snapshot(&s, 7)
+	if s.Top() != 150-3-7 {
+		t.Errorf("Top = %d", s.Top())
 	}
 }

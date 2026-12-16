@@ -71,6 +71,12 @@ func (s *Snapshot) At(x, y int) Cell { return s.Cells[y*s.Cols+x] }
 // the screen.
 func (s *Snapshot) Wraps(y int) bool { return y >= 0 && y < len(s.Wrapped) && s.Wrapped[y] }
 
+// Top returns the absolute number of the line in row 0. Lines are counted
+// from the oldest history line (0) to the bottom of the screen. A line keeps
+// its number when it scrolls off the screen, so the number stays valid while
+// output arrives.
+func (s *Snapshot) Top() int { return s.HistoryLines - s.Scroll }
+
 // Terminal is a thread-safe VT emulator.
 type Terminal struct {
 	mu      sync.Mutex
@@ -172,6 +178,43 @@ func (t *Terminal) Snapshot(s *Snapshot, scroll int) {
 	defer t.vt.Unlock()
 
 	cols, rows := t.vt.Size()
+	mode := t.vt.Mode()
+	s.AltScreen = mode&vt10x.ModeAltScreen != 0
+	s.HistoryLines = t.hist.len()
+	if s.AltScreen {
+		scroll = 0
+	}
+	scroll = min(max(scroll, 0), s.HistoryLines)
+	s.Scroll = scroll
+	t.fill(s, s.Top(), rows)
+
+	cur := t.vt.Cursor()
+	s.CursorX = min(max(cur.X, 0), cols-1)
+	s.CursorY = min(max(cur.Y, 0), rows-1) + scroll
+	s.CursorVisible = t.vt.CursorVisible() && s.CursorY < rows
+	s.CursorY = min(s.CursorY, rows-1)
+	s.AppCursor = mode&vt10x.ModeAppCursor != 0
+}
+
+// Lines copies up to n lines into s, starting at the absolute line first
+// (see Snapshot.Top), whether they are in the history or on the screen. Only
+// Cols, Rows, Cells and Wrapped of s are set; Rows is smaller than n when
+// the lines end before.
+func (t *Terminal) Lines(s *Snapshot, first, n int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.vt.Lock()
+	defer t.vt.Unlock()
+
+	_, rows := t.vt.Size()
+	first = max(first, 0)
+	t.fill(s, first, max(min(n, t.hist.len()+rows-first), 0))
+}
+
+// fill sets the size and the cells of s to the rows lines from the absolute
+// line first on, which must exist. Both locks must be held.
+func (t *Terminal) fill(s *Snapshot, first, rows int) {
+	cols, _ := t.vt.Size()
 	s.Cols, s.Rows = cols, rows
 	if cap(s.Cells) < cols*rows {
 		s.Cells = make([]Cell, cols*rows)
@@ -181,21 +224,14 @@ func (t *Terminal) Snapshot(s *Snapshot, scroll int) {
 		s.Wrapped = make([]bool, rows)
 	}
 	s.Wrapped = s.Wrapped[:rows]
-	mode := t.vt.Mode()
-	globalReverse := mode&vt10x.ModeReverse != 0
-	s.AltScreen = mode&vt10x.ModeAltScreen != 0
-	s.HistoryLines = t.hist.len()
-	if s.AltScreen {
-		scroll = 0
-	}
-	scroll = min(max(scroll, 0), s.HistoryLines)
-	s.Scroll = scroll
+	globalReverse := t.vt.Mode()&vt10x.ModeReverse != 0
+	hist := t.hist.len()
 
 	blank := vt10x.Glyph{Char: ' ', FG: vt10x.DefaultFG, BG: vt10x.DefaultBG}
 	for y := 0; y < rows; y++ {
 		row := s.Cells[y*cols : (y+1)*cols]
-		if y < scroll {
-			t.histBuf = t.hist.line(s.HistoryLines-scroll+y, t.histBuf)
+		if first+y < hist {
+			t.histBuf = t.hist.line(first+y, t.histBuf)
 			line := t.histBuf
 			for x := range row {
 				g := blank
@@ -213,17 +249,12 @@ func (t *Terminal) Snapshot(s *Snapshot, scroll int) {
 			s.Wrapped[y] = len(line) == cols && line[cols-1].Wrapped()
 			continue
 		}
+		sy := first + y - hist // row on the screen
 		for x := range row {
-			row[x] = t.cell(t.vt.Cell(x, y-scroll), globalReverse)
+			row[x] = t.cell(t.vt.Cell(x, sy), globalReverse)
 		}
-		s.Wrapped[y] = t.vt.Cell(cols-1, y-scroll).Wrapped()
+		s.Wrapped[y] = t.vt.Cell(cols-1, sy).Wrapped()
 	}
-	cur := t.vt.Cursor()
-	s.CursorX = min(max(cur.X, 0), cols-1)
-	s.CursorY = min(max(cur.Y, 0), rows-1) + scroll
-	s.CursorVisible = t.vt.CursorVisible() && s.CursorY < rows
-	s.CursorY = min(s.CursorY, rows-1)
-	s.AppCursor = mode&vt10x.ModeAppCursor != 0
 }
 
 // cell resolves a glyph's colors and attributes.

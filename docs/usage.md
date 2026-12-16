@@ -67,13 +67,21 @@ marks its prompt (see below), the line starts right after the prompt.
 A line that is longer than the window and wraps onto the next rows counts as
 one line, and it is copied without line breaks where it wrapped.
 
+To mark more than fits on the screen, keep the button pressed and move the
+pointer above the first or below the last row: the terminal scrolls in that
+direction and the selection grows with it, until you move back, release the
+button or reach the end. The further out the pointer is, the faster it
+scrolls. Scrolling with the wheel or trackpad while the button is pressed
+extends the selection as well.
+
 When you release the button, a **Copy selected** menu appears next to the
 selection; click it to copy the text to the clipboard.
 
 Hold Ctrl (Ctrl or Cmd on macOS) while dragging or clicking to add more
 text to the selection. The menu opens again and copies all pieces, joined by
-line breaks, in the order you marked them. Clicking elsewhere, typing or
-scrolling clears the selection, so scroll to the text first, then mark it.
+line breaks, in the order you marked them. The selection stays on its text
+when you scroll, so the pieces can come from different parts of the history.
+Clicking elsewhere, typing or resizing the window clears it.
 
 ### Leaving out the prompt
 

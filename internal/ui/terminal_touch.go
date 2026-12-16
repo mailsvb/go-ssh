@@ -142,7 +142,7 @@ func (tv *terminalView) selectRowAt(gtx layout.Context, p f32.Point) {
 	c := tv.cellAt(gtx, p)
 	tv.clearSelection()
 	if r, ok := rowTextRange(&tv.snap, c.Y); ok {
-		tv.sel.add(r, selectionText(&tv.snap, r))
+		tv.sel.add(r.shift(tv.snap.Top()), selectionText(&tv.snap, r))
 		tv.menuAt = p
 	}
 }

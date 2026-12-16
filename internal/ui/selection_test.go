@@ -2,6 +2,7 @@ package ui
 
 import (
 	"io"
+	"strings"
 	"testing"
 
 	"gioui.org/io/key"
@@ -320,6 +321,36 @@ func TestSplitDisplayPath(t *testing.T) {
 		name, parent := splitDisplayPath(tt.dir, tt.home)
 		if name != tt.name || parent != tt.parent {
 			t.Errorf("splitDisplayPath(%q, %q) = %q, %q; want %q, %q", tt.dir, tt.home, name, parent, tt.name, tt.parent)
+		}
+	}
+}
+
+func TestRangeShift(t *testing.T) {
+	r := newRange(cellPos{3, 1}, cellPos{5, 2})
+	if got, want := r.shift(10), newRange(cellPos{3, 11}, cellPos{5, 12}); got != want {
+		t.Errorf("shift = %v, want %v", got, want)
+	}
+}
+
+func TestLinesText(t *testing.T) {
+	tm := term.New(io.Discard, 10, 4)
+	defer tm.Close()
+	// One line wrapped over 600 rows, so that chunks end within it.
+	long := strings.Repeat("0123456789", 600)
+	tm.Write([]byte("first\r\n" + long + "\r\nlast  "))
+	cases := []struct {
+		name string
+		r    selRange
+		want string
+	}{
+		{"everything", newRange(cellPos{0, 0}, cellPos{9, 601}), "first\n" + long + "\nlast"},
+		{"parts of rows", newRange(cellPos{2, 0}, cellPos{1, 601}), "rst\n" + long + "\nla"},
+		{"within the wrapped line", newRange(cellPos{5, 1}, cellPos{4, 300}), long[5:2995]},
+		{"past the end", newRange(cellPos{0, 601}, cellPos{9, 700}), "last"},
+	}
+	for _, c := range cases {
+		if got := strings.TrimRight(linesText(tm, c.r), "\n"); got != c.want {
+			t.Errorf("%s: got %d bytes %.40q, want %d bytes", c.name, len(got), got, len(c.want))
 		}
 	}
 }

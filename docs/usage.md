@@ -2,14 +2,44 @@
 
 # Using go-ssh
 
-The gear in the top right corner of the connect screen chooses the
-encryption algorithms offered to servers; see
-[Configuration](configuration.md#encryption-algorithms).
+## Connect screen
+
+With **Store connection** on, a successful login is saved and shows up under
+**Saved connections**. Enter an **Alias** to list it by that name instead of
+`user@host:port`. To rename a saved connection, pick it, change the alias and
+connect; an empty alias goes back to the address.
+
+Errors, such as a failed login, show at the top of the window for a few
+seconds. Where a setting can help, the message has a button that opens it.
+
+The gear in the top right corner opens the settings:
+
+- **Security**: the [encryption algorithms](configuration.md#encryption-algorithms)
+  offered to servers, and the [app password](configuration.md#the-app-password)
+- **Sync**: [syncing connections](sync.md) with other devices
+
+### Operating system icons
+
+An icon in front of a saved connection shows what the server runs: Debian,
+Ubuntu, SUSE, Arch and about 25 other distributions, plus FreeBSD and macOS.
+The same icon is on the tab of an open session.
+
+go-ssh looks this up in the background on every connect, by reading
+`/etc/os-release` in a hidden session, and stores the result with the
+connection. So a connection has no icon before its first connect, and the icon
+follows when a server is reinstalled. If the server does not answer, the last
+known icon stays.
+
+- A distribution go-ssh does not know shows the one it is based on, or else
+  the Linux penguin.
+- Oracle Linux and Amazon Linux also show the penguin: their logos may not be
+  passed on freely.
 
 ## Tabs
 
 Once a session is open, a tab bar runs along the top of the window. Each tab
-shows `user@host` (plus `:port` when it is not 22).
+shows `user@host` (plus `:port` when it is not 22), with the
+[icon of the server's operating system](#operating-system-icons) in front.
 
 - Click a tab to switch to it. Hidden sessions stay connected.
 - The **+** at the end of the tabs opens the connect screen for another

@@ -81,8 +81,7 @@ func (m *multiSelect) layout(gtx layout.Context, th *material.Theme, items []msI
 			if m.toggle.Hovered() {
 				bg = colSurface3
 			}
-			gtx.Constraints.Min.X = gtx.Constraints.Max.X
-			return surface(gtx, bg, border, 10, layout.Inset{Top: 11, Bottom: 11, Left: 12, Right: 12},
+			return fieldBox(gtx, bg, border, 12,
 				func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {

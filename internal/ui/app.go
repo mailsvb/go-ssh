@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"slices"
+	"strings"
 	"sync"
 
 	"gioui.org/app"
@@ -44,8 +45,11 @@ type App struct {
 	overlay *hostKeyOverlay
 	// sync is the background sync of the connections.
 	sync syncState
-	// crypto is the encryption settings card.
-	crypto cryptoForm
+	// settings is the settings menu; crypto is its security form.
+	settings settingsCard
+	crypto   cryptoForm
+	// toast is the error on the connect screen.
+	toast errorToast
 
 	// Native window services (file dialogs, drag and drop).
 	native *native.Host
@@ -64,11 +68,6 @@ type App struct {
 
 	connecting bool
 	cancel     context.CancelFunc
-	status     string
-	statusErr  bool
-	// statusCrypto marks a status about the encryption settings, so the
-	// status box offers to open them.
-	statusCrypto bool
 
 	mu    sync.Mutex
 	queue []func()
@@ -78,7 +77,7 @@ type App struct {
 func Run(w *app.Window) error {
 	a := &App{w: w, th: newTheme(), form: newConnectForm(), cfg: &config.Config{}, active: -1, native: native.New(w)}
 	if loc, err := config.Locate(); err != nil {
-		a.setStatus("Cannot locate config file: "+err.Error(), true)
+		a.showError("Cannot locate config file: " + err.Error())
 	} else {
 		a.loc = loc
 		a.cfgPath = loc.Path()
@@ -160,14 +159,11 @@ func (a *App) drain() {
 	}
 }
 
-func (a *App) setStatus(msg string, isErr bool) {
-	a.status, a.statusErr, a.statusCrypto = msg, isErr, false
-}
-
 func (a *App) layout(gtx layout.Context) {
 	var zone image.Rectangle
 	if len(a.sessions) == 0 {
 		a.layoutConnect(gtx)
+		a.layoutError(gtx, 0)
 	} else {
 		tabsH := 0
 		layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -188,7 +184,10 @@ func (a *App) layout(gtx layout.Context) {
 		if tv := a.current(); tv != nil && !tv.modal() {
 			zone = tv.panelRect.Add(image.Pt(0, tabsH))
 		}
-		if mobile {
+		switch {
+		case a.current() == nil && a.toast.msg != "":
+			a.layoutError(gtx, tabsH)
+		case mobile:
 			a.layoutToast(gtx, tabsH)
 		}
 	}
@@ -221,12 +220,13 @@ func (a *App) connect() {
 	if !ok {
 		return
 	}
-	store := a.form.store.Value
+	store, alias, picked := a.form.store.Value, strings.TrimSpace(a.form.alias.Text()), a.form.picked
 	p := sshclient.Params{Host: host, Port: port, User: user, Password: cred.password, Crypto: a.cfg.Crypto.Clone()}
 	var cfgKey *sshkey.Key
-	var cfgPassphrase string
+	var cfgPassphrase, knownOS string
 	if existing, found := a.cfg.Find(user, host, port); found {
 		p.Pinned = existing.HostKey
+		knownOS = existing.OS
 		switch {
 		case cred.key == nil && existing.PrivateKey != "":
 			if k, err := sshkey.ParseText(existing.PrivateKey); err == nil {
@@ -242,7 +242,7 @@ func (a *App) connect() {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
 	a.connecting = true
-	a.setStatus("Connecting to "+label+" …", false)
+	a.clearError()
 
 	go func() {
 		verify := func(req sshclient.HostKeyRequest) bool {
@@ -280,28 +280,27 @@ func (a *App) connect() {
 			cancel()
 			if err != nil {
 				var algErr *sshclient.AlgorithmError
-				if errors.Is(err, sshclient.ErrHostKeyRejected) {
-					a.setStatus("Host key rejected — connection aborted.", true)
-				} else if errors.Is(err, sshkey.ErrWrongPassphrase) {
-					a.setStatus("Wrong key passphrase.", true)
-				} else if errors.As(err, &algErr) {
-					a.setStatus("Connection to "+label+" failed. "+algErr.Error(), true)
-					a.statusCrypto = true
-				} else {
-					a.setStatus("Connection failed: "+err.Error(), true)
-				}
-				if a.current() != nil { // the connect screen is not shown
-					a.tabs.notify(a.status, true)
+				switch {
+				case errors.Is(err, sshclient.ErrHostKeyRejected):
+					a.showError("Host key rejected — connection aborted.")
+				case errors.Is(err, sshkey.ErrWrongPassphrase):
+					a.showError("Wrong key passphrase.")
+				case errors.As(err, &algErr):
+					a.showErrorFix("Connection to "+label+" failed. "+algErr.Error(), "Security settings", settingsSecurity)
+				default:
+					a.showError("Connection failed: " + err.Error())
 				}
 				return
 			}
-			a.setStatus("", false)
+			a.clearError()
+			var saveErr error
 			if store {
 				hk := client.HostKey
 				// Only the fields this login used change; a key stored next
 				// to the password stays.
 				a.cfg.Edit(user, host, port, func(e *config.Connection) {
 					e.HostKey = &hk
+					applyAlias(e, alias, picked)
 					if cred.password != "" {
 						e.Password = cred.password
 					}
@@ -310,13 +309,13 @@ func (a *App) connect() {
 						e.KeyPassphrase = cred.passphrase
 					}
 				})
-				if err := a.saveConfig(); err != nil {
-					a.setStatus("Connected, but saving config failed: "+err.Error(), true)
-				}
+				a.form.picked = config.Connection{Host: host, Port: port, User: user}
+				saveErr = a.saveConfig()
 			}
 			cn := conn.New(client, conn.Login{User: user, Password: p.Password})
 			tv := newTerminalView(a, cn, label, loginInfo{host: host, port: port, user: user, password: p.Password, crypto: p.Crypto})
 			tv.tabText = tab
+			tv.os = knownOS // until the check that follows the shell start
 			a.sessions = append(a.sessions, tv)
 			a.activate(len(a.sessions) - 1)
 			if client.UsedPassword {
@@ -324,6 +323,9 @@ func (a *App) connect() {
 					a.tabs.notify("The key was not accepted for "+label+"; logged in with the password.", false)
 				}
 				tv.startKeyCheck()
+			}
+			if saveErr != nil {
+				a.showError("Connected, but saving config failed: " + saveErr.Error())
 			}
 		})
 	}()
@@ -356,7 +358,8 @@ func (a *App) activate(i int) {
 func (a *App) openNewTab() {
 	if !a.connecting {
 		a.form = newConnectForm()
-		a.setStatus("", false)
+		a.settings.open = false
+		a.clearError()
 	}
 	a.form.focusOnce = false
 	a.activate(-1)
@@ -380,14 +383,14 @@ func (a *App) closeSession(tv *terminalView) {
 	if a.removeSession(tv) {
 		tv.close()
 		if len(a.sessions) == 0 {
-			a.setStatus("Disconnected from "+tv.label+".", false)
 			a.form.focusOnce = false
 		}
 	}
 }
 
 // endSession removes a session whose shell ended. With no tabs left the
-// connect screen shows msg; otherwise the tab bar shows it for a while.
+// connect screen shows msg if it is an error; otherwise the tab bar shows
+// it for a while.
 func (a *App) endSession(tv *terminalView, msg string, isErr bool) {
 	tv.cancel()
 	tv.files.stop()
@@ -395,8 +398,8 @@ func (a *App) endSession(tv *terminalView, msg string, isErr bool) {
 		return
 	}
 	if len(a.sessions) == 0 {
-		if !a.connecting {
-			a.setStatus(msg, isErr)
+		if isErr {
+			a.showError(msg)
 		}
 		a.form.focusOnce = false
 		return

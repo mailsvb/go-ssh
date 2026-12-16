@@ -3,7 +3,6 @@ package ui
 import (
 	"slices"
 
-	"gioui.org/font"
 	"gioui.org/layout"
 	"gioui.org/widget"
 
@@ -11,18 +10,17 @@ import (
 	"go-ssh/internal/sshclient"
 )
 
-// cryptoForm is the encryption settings card: which algorithms are offered
-// to servers.
+// cryptoForm is the security section of the settings card: which algorithms
+// are offered to servers.
 type cryptoForm struct {
-	open bool
 	// checks holds one box per algorithm of each category.
 	checks map[sshclient.Category]map[string]*widget.Bool
 	// fields are the dropdowns of the categories; one is open at a time.
 	fields map[sshclient.Category]*multiSelect
 
-	gear, fromStatus             widget.Clickable
-	modern, defaults, save, back widget.Clickable
-	err                          string
+	modern, defaults, save, changePassword widget.Clickable
+	// err is what is wrong with the input, note what was done with it.
+	err, note string
 }
 
 // show opens the form with s, or the defaults when s is nil, with every
@@ -32,8 +30,7 @@ func (f *cryptoForm) show(s *config.CryptoSettings) {
 	for _, m := range f.fields {
 		m.open = false
 	}
-	f.err = ""
-	f.open = true
+	f.err, f.note = "", ""
 }
 
 // set ticks the boxes of the algorithms s allows.
@@ -108,20 +105,17 @@ func cryptoToStore(v *config.CryptoSettings) (*config.CryptoSettings, string) {
 	return v, ""
 }
 
-// handleCryptoForm processes the encryption settings buttons.
+// handleCryptoForm processes the security settings.
 func (a *App) handleCryptoForm(gtx layout.Context) {
 	f := &a.crypto
-	if f.gear.Clicked(gtx) || f.fromStatus.Clicked(gtx) {
-		f.show(a.cfg.Crypto)
+	if f.changePassword.Clicked(gtx) {
+		a.openLock(lockChange)
 	}
-	if !f.open {
-		return
-	}
-	// A changed box makes an earlier complaint stale.
+	// A changed box makes an earlier message stale.
 	for _, boxes := range f.checks {
 		for _, b := range boxes {
 			if b.Update(gtx) {
-				f.err = ""
+				f.err, f.note = "", ""
 			}
 		}
 	}
@@ -134,16 +128,14 @@ func (a *App) handleCryptoForm(gtx layout.Context) {
 	}
 	if f.modern.Clicked(gtx) {
 		f.set(sshclient.Modern())
-		f.err = ""
+		f.err, f.note = "", ""
 	}
 	if f.defaults.Clicked(gtx) {
 		f.set(nil)
-		f.err = ""
-	}
-	if f.back.Clicked(gtx) {
-		f.open = false
+		f.err, f.note = "", ""
 	}
 	if f.save.Clicked(gtx) {
+		f.note = ""
 		v, msg := cryptoToStore(f.values())
 		if msg != "" {
 			f.err = msg
@@ -156,22 +148,15 @@ func (a *App) handleCryptoForm(gtx layout.Context) {
 			f.err = "Cannot save the config file: " + err.Error()
 			return
 		}
-		f.open = false
-		a.setStatus("Encryption settings saved.", false)
+		f.err, f.note = "", "Saved."
 	}
 }
 
-// cryptoContent is the encryption settings card, shown in place of the
-// connect form.
+// cryptoContent is the security section of the settings card.
 func (a *App) cryptoContent(gtx layout.Context) layout.Dimensions {
 	f := &a.crypto
 	th := a.th
 	children := []layout.FlexChild{
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			l := label(th, 24, colText, "Encryption")
-			l.Font.Weight = font.Bold
-			return l.Layout(gtx)
-		}),
 		vspace(4),
 		layout.Rigid(label(th, 13, colMuted, "The algorithms go-ssh offers to servers, most preferred first. "+
 			"A connection fails if a server supports none of them. These settings stay on this device.").Layout),
@@ -189,39 +174,24 @@ func (a *App) cryptoContent(gtx layout.Context) layout.Dimensions {
 		}),
 	}
 	for _, c := range sshclient.Categories {
-		children = append(children, vspace(18), layout.Rigid(fieldLabel(th, c.Title())))
+		children = append(children, vspace(fieldGap), layout.Rigid(fieldLabel(th, c.Title())))
 		if c == sshclient.MAC {
 			children = append(children, vspace(2),
 				layout.Rigid(label(th, 11, colMuted, "Only used with ciphers that are not AEAD.").Layout))
 		}
-		children = append(children, vspace(4), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		children = append(children, vspace(fieldLabelGap), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return f.fields[c].layout(gtx, th, f.items(c))
 		}))
 	}
-	children = append(children, vspace(20))
-	if f.err != "" {
-		children = append(children,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return fullWidth(gtx, func(gtx layout.Context) layout.Dimensions {
-					return surface(gtx, colDangerBg, withAlpha(colDanger, 0x50), 10, layout.UniformInset(12),
-						label(th, 13, colDanger, f.err).Layout)
-				})
-			}),
-			vspace(16),
-		)
-	}
-	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				return fullWidth(gtx, func(gtx layout.Context) layout.Dimensions {
-					return button(gtx, th, &f.save, btnPrimary, "Save")
-				})
-			}),
-			hspace(8),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return button(gtx, th, &f.back, btnGhost, "Cancel")
-			}),
-		)
-	}))
+	children = append(children, vspace(18))
+	children = append(children, formMessage(th, f.err, f.note)...)
+	children = append(children,
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return fullWidth(gtx, func(gtx layout.Context) layout.Dimensions {
+				return button(gtx, th, &f.save, btnPrimary, "Save")
+			})
+		}),
+		vspace(18), layout.Rigid(divider), vspace(14), layout.Rigid(a.passwordRow),
+	)
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 }

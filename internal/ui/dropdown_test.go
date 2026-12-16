@@ -10,6 +10,7 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
+	"gioui.org/widget"
 
 	"go-ssh/internal/config"
 )
@@ -60,6 +61,43 @@ func TestDropdownPick(t *testing.T) {
 	if picked != 1 || d.current != 1 || d.open {
 		t.Fatalf("picked=%d current=%d open=%v", picked, d.current, d.open)
 	}
+}
+
+// Icons must not move the rows or take clicks away from them.
+func TestDropdownIcons(t *testing.T) {
+	gtx := layout.Context{Ops: new(op.Ops), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Constraints: layout.Constraints{Max: image.Pt(400, 600)}}
+	th := newTheme()
+	row := func(icons ...string) layout.Dimensions {
+		d := &dropdown{items: []string{"a@h:22", "b@h:22"}, icons: icons, confirm: -1, options: make([]widget.Clickable, 2)}
+		return d.layoutItem(gtx, th, 0)
+	}
+	if plain, with := row().Size, row("debian", "").Size; plain != with {
+		t.Errorf("row is %v, with an icon %v", plain, with)
+	}
+	d := &dropdown{icons: []string{"", ""}}
+	if w := d.layoutIcon(gtx, 0).Size.X; w != 0 {
+		t.Errorf("no icons at all, but %d px left free", w)
+	}
+	d.icons[1] = "arch"
+	if a, b := d.layoutIcon(gtx, 0), d.layoutIcon(gtx, 1); a != b || a.Size.X == 0 {
+		t.Errorf("names do not line up: %v and %v", a, b)
+	}
+
+	r := new(input.Router)
+	d = &dropdown{items: []string{"a@h:22", "b@h:22"}, icons: []string{"debian", ""}}
+	picked := -1
+	dims := dropdownFrame(r, d, &picked)
+	click(r, f32.Pt(50, float32(dims.Size.Y/2)))
+	dropdownFrame(r, d, &picked)
+	dropdownFrame(r, d, &picked)
+	click(r, f32.Pt(6+10+8, float32(dims.Size.Y+6+6+15))) // on the icon
+	dropdownFrame(r, d, &picked)
+	dropdownFrame(r, d, &picked)
+	if picked != 0 || d.open {
+		t.Fatalf("click on the icon: picked=%d open=%v", picked, d.open)
+	}
+	dropdownFrame(r, d, &picked) // the field shows the picked icon
 }
 
 func TestDropdownDelete(t *testing.T) {

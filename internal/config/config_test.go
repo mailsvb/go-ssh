@@ -292,3 +292,59 @@ func TestCryptoRoundTripAndClone(t *testing.T) {
 		t.Error("Clone of no crypto settings is not nil")
 	}
 }
+
+func TestAlias(t *testing.T) {
+	c := Connection{Host: "h", Port: 22, User: "u"}
+	if c.Name() != "u@h:22" {
+		t.Errorf("name without alias: %q", c.Name())
+	}
+	named := c
+	named.Alias = "web"
+	if named.Name() != "web" || named.Label() != "u@h:22" {
+		t.Errorf("name %q, label %q", named.Name(), named.Label())
+	}
+	if named.Equal(c) || !named.Same(c) {
+		t.Error("an alias must count as a change of the same connection")
+	}
+
+	path := filepath.Join(t.TempDir(), FileName)
+	st, err := NewStore(path, "password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Save(&Config{Connections: []Connection{named, {Host: "x", Port: 22, User: "u"}}}); err != nil {
+		t.Fatal(err)
+	}
+	_, got, err := Open(path, "password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Connections[0].Alias != "web" || got.Connections[1].Alias != "" {
+		t.Fatalf("round trip: %+v", got.Connections)
+	}
+}
+
+func TestOS(t *testing.T) {
+	c := Connection{Host: "h", Port: 22, User: "u"}
+	found := c
+	found.OS = "debian"
+	if found.Equal(c) || !found.Same(c) {
+		t.Error("a found OS must count as a change of the same connection")
+	}
+	path := filepath.Join(t.TempDir(), FileName)
+	st, err := NewStore(path, "password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Save(&Config{Connections: []Connection{found}}); err != nil {
+		t.Fatal(err)
+	}
+	_, got, err := Open(path, "password")
+	if err != nil || got.Connections[0].OS != "debian" {
+		t.Fatalf("round trip: %v %+v", err, got)
+	}
+	plain, err := Marshal(Config{Connections: []Connection{c}})
+	if err != nil || strings.Contains(string(plain), "os:") {
+		t.Errorf("an unknown OS is written: %v\n%s", err, plain)
+	}
+}

@@ -11,7 +11,7 @@ It is encrypted with an **app password** that you enter at every start.
   characters, entered twice). It then creates an empty `config.enc`.
 - **Every start:** go-ssh asks for the password before the connect screen
   shows. The key is derived once (scrypt), so this takes a moment.
-- **Change password** at the foot of the connect screen asks for the current
+- **Change password** (gear, then **Security**) asks for the current
   password and a new one. It then encrypts the config file again. If
   [sync](sync.md) is on, the next sync encrypts the synced file with the new
   password too.
@@ -74,7 +74,8 @@ before:
 
 ```yaml
 connections:
-  - host: server.example.com
+  - alias: web                # optional, the name in the list
+    host: server.example.com
     port: 22
     user: alice
     password: secret
@@ -82,6 +83,7 @@ connections:
       type: ssh-ed25519
       fingerprint: SHA256:…
       key: ssh-ed25519 AAAAC3Nz…
+    os: debian                # found on every connect, for the icon
 ```
 
 A connection made with a key stores the key itself instead of a password. A
@@ -111,8 +113,8 @@ The `sync:` block holds the settings for [syncing connections](sync.md).
 
 ## Encryption algorithms
 
-The gear in the top right corner of the connect screen opens **Encryption**.
-It sets the algorithms go-ssh offers to servers, with one dropdown for
+The gear in the top right corner of the connect screen opens the settings.
+**Security** sets the algorithms go-ssh offers to servers, with one dropdown for
 each group: key exchange, ciphers, MACs and host keys. Each field shows the
 allowed algorithms and how many of the group they are; click it to open a
 list of checkboxes and tick the ones to allow. go-ssh prefers them in the
@@ -134,9 +136,9 @@ Each group needs at least one algorithm. MACs are only used with ciphers
 that are not AEAD.
 
 If a server supports none of the allowed algorithms of a group, the
-connection fails and the connect screen says which group, what the server
+connection fails and an error says which group, what the server
 offers, and whether go-ssh could use one of those once you allow it. An
-**Encryption settings** button under the message opens the card.
+**Security settings** button in the message opens the section.
 
 A saved host key keeps working: go-ssh prefers the pinned key's type, so a
 server with several host keys keeps showing the same one. If the settings no

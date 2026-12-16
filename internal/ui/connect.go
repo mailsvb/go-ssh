@@ -3,12 +3,14 @@ package ui
 import (
 	"errors"
 	"image"
+	"image/color"
 	"strconv"
 	"strings"
 
 	"gioui.org/font"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/paint"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -20,11 +22,15 @@ import (
 
 // connectForm holds the state of the connect screen.
 type connectForm struct {
-	host, port, user, password, passphrase widget.Editor
-	store                                  widget.Bool
-	connect, pickKey, clearKey             widget.Clickable
-	saved                                  dropdown
-	focusOnce                              bool
+	host, port, user, password, passphrase, alias widget.Editor
+	store                                         widget.Bool
+	connect, pickKey, clearKey                    widget.Clickable
+	saved                                         dropdown
+	focusOnce                                     bool
+
+	// picked is the stored connection the form was filled from; its User is
+	// empty when there is none.
+	picked config.Connection
 
 	// key is the private key to log in with, shown as a chip in place of
 	// the password; nil means password login.
@@ -55,12 +61,22 @@ func newConnectForm() *connectForm {
 	f.port.SetText("22")
 	f.password.Mask = '•'
 	f.passphrase.Mask = '•'
+	f.alias.MaxLen = 64
 	f.store.Value = true
 	return f
 }
 
 func (f *connectForm) editors() []*widget.Editor {
-	return []*widget.Editor{&f.host, &f.port, &f.user, &f.password, &f.passphrase}
+	return []*widget.Editor{&f.host, &f.port, &f.user, &f.password, &f.passphrase, &f.alias}
+}
+
+// applyAlias names e, the entry for what the form connects to. An empty
+// field removes the alias only if e is the entry picked from the list: who
+// types in a known host by hand has not seen its alias.
+func applyAlias(e *config.Connection, alias string, picked config.Connection) {
+	if alias != "" || (picked.User != "" && e.Same(picked)) {
+		e.Alias = alias
+	}
 }
 
 // fill loads a stored connection into the form.
@@ -69,6 +85,8 @@ func (f *connectForm) fill(c config.Connection) error {
 	f.host.SetText(c.Host)
 	f.port.SetText(strconv.Itoa(c.Port))
 	f.user.SetText(c.User)
+	f.alias.SetText(c.Alias)
+	f.picked = config.Connection{Host: c.Host, Port: c.Port, User: c.User}
 	f.store.Value = true
 	f.setKey(nil)
 	f.password.SetText(c.Password)
@@ -132,14 +150,12 @@ func (a *App) takePastedKey() {
 	f.password.SetText("")
 	k, err := sshkey.ParseText(txt)
 	if err != nil {
-		a.setStatus("Cannot use the pasted key: "+err.Error(), true)
+		a.showError("Cannot use the pasted key: " + err.Error())
 		return
 	}
 	k.Name = "Pasted key"
 	f.setKey(k)
-	if a.statusErr {
-		a.setStatus("", false)
-	}
+	a.clearError()
 }
 
 // chooseKeyFile opens the file dialog and loads the chosen key.
@@ -160,13 +176,11 @@ func (a *App) chooseKeyFile() {
 			switch {
 			case errors.Is(err, native.ErrCancelled):
 			case err != nil:
-				a.setStatus("Cannot use this key file: "+err.Error(), true)
+				a.showError("Cannot use this key file: " + err.Error())
 			default:
 				f.password.SetText("")
 				f.setKey(k)
-				if a.statusErr {
-					a.setStatus("", false)
-				}
+				a.clearError()
 			}
 		})
 	}()
@@ -180,7 +194,7 @@ func (a *App) layoutConnect(gtx layout.Context) layout.Dimensions {
 	}
 	f := a.form
 
-	if !f.focusOnce {
+	if !f.focusOnce && !a.settings.open {
 		f.focusOnce = true
 		if len(a.cfg.Connections) == 0 {
 			gtx.Execute(keyFocus(&f.host))
@@ -218,21 +232,18 @@ func (a *App) layoutConnect(gtx layout.Context) layout.Dimensions {
 		c := a.cfg.Connections[idx]
 		a.cfg.Delete(c.User, c.Host, c.Port)
 		if err := a.saveConfig(); err != nil {
-			a.setStatus("Cannot save the config file: "+err.Error(), true)
-		} else {
-			a.setStatus("Deleted "+c.Label()+".", false)
+			a.showError("Cannot save the config file: " + err.Error())
 		}
 	}
 	if idx, ok := f.saved.selected(gtx); ok && idx < len(a.cfg.Connections) {
 		if err := f.fill(a.cfg.Connections[idx]); err != nil {
-			a.setStatus(err.Error(), true)
-		} else if a.statusErr {
-			a.setStatus("", false)
+			a.showError(err.Error())
+		} else {
+			a.clearError()
 		}
 	}
-	a.handleSyncForm(gtx)
-	a.handleCryptoForm(gtx)
-	if f.focus != nil && !a.sync.form.open && !a.crypto.open {
+	a.handleSettings(gtx)
+	if f.focus != nil && !a.settings.open {
 		gtx.Execute(keyFocus(f.focus))
 		f.focus = nil
 	}
@@ -244,11 +255,8 @@ func (a *App) layoutConnect(gtx layout.Context) layout.Dimensions {
 	paintBg(gtx, colBg)
 	defer f.saved.layoutScrim(gtx)
 	return layoutCard(gtx, &f.scroll, func(gtx layout.Context) layout.Dimensions {
-		if a.sync.form.open {
-			return a.syncContent(gtx)
-		}
-		if a.crypto.open {
-			return a.cryptoContent(gtx)
+		if a.settings.open {
+			return a.settingsContent(gtx)
 		}
 		return a.formContent(gtx, complete)
 	})
@@ -299,31 +307,32 @@ func (a *App) formContent(gtx layout.Context, complete bool) layout.Dimensions {
 					if a.store == nil {
 						return layout.Dimensions{}
 					}
-					return iconButton(gtx, &a.crypto.gear, gearIcon)
+					return iconButton(gtx, &a.settings.gear, gearIcon)
 				}),
 			)
 		}),
 		vspace(4),
 		layout.Rigid(label(th, 13, colMuted, "Connect with a password or an SSH key: paste the key, or pick a key file with the key button.").Layout),
-		vspace(24),
+		vspace(18),
 	)
 
 	if len(a.cfg.Connections) > 0 {
 		items := make([]string, len(a.cfg.Connections))
+		icons := make([]string, len(a.cfg.Connections))
 		for i, c := range a.cfg.Connections {
-			items[i] = c.Label()
+			items[i], icons[i] = c.Name(), c.OS
 		}
-		f.saved.items = items
+		f.saved.items, f.saved.icons = items, icons
 		f.saved.deletable = true
 		children = append(children,
 			layout.Rigid(fieldLabel(th, "Saved connections")),
-			vspace(6),
+			vspace(fieldLabelGap),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return f.saved.layout(gtx, th, "Select a saved connection…")
 			}),
-			vspace(20),
+			vspace(15),
 			layout.Rigid(divider),
-			vspace(20),
+			vspace(15),
 		)
 	}
 
@@ -334,7 +343,7 @@ func (a *App) formContent(gtx layout.Context, complete bool) layout.Dimensions {
 					return field(gtx, th, &f.host, "Host", "IP address or FQDN", false)
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Left: 8, Right: 8, Bottom: 10}.Layout(gtx,
+					return layout.Inset{Left: 8, Right: 8, Bottom: 7}.Layout(gtx,
 						func(gtx layout.Context) layout.Dimensions {
 							l := monoLabel(th, 20, colMuted, ":")
 							l.Font.Weight = font.Bold
@@ -348,23 +357,33 @@ func (a *App) formContent(gtx layout.Context, complete bool) layout.Dimensions {
 				}),
 			)
 		}),
-		vspace(14),
+		vspace(fieldGap),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return field(gtx, th, &f.user, "Username", "root", false)
 		}),
-		vspace(14),
+		vspace(fieldGap),
 		layout.Rigid(a.authField),
 	)
 	if f.key != nil && f.key.Encrypted {
 		children = append(children,
-			vspace(14),
+			vspace(fieldGap),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return field(gtx, th, &f.passphrase, "Key passphrase", "••••••••", false)
 			}),
 		)
 	}
 	children = append(children,
-		vspace(18),
+		vspace(fieldGap),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			// Only a stored connection has an alias. The field stays in place
+			// without one, so the switch below does not move when clicked.
+			if !f.store.Value {
+				gtx = gtx.Disabled()
+				defer paint.PushOpacity(gtx.Ops, 0.45).Pop()
+			}
+			return field(gtx, th, &f.alias, "Alias (optional)", "Name in the list of saved connections", false)
+		}),
+		vspace(14),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -383,40 +402,8 @@ func (a *App) formContent(gtx layout.Context, complete bool) layout.Dimensions {
 				}),
 			)
 		}),
-		vspace(22),
 	)
-
-	if a.status != "" {
-		c := colMuted
-		if a.statusErr {
-			c = colDanger
-		}
-		children = append(children,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				bg := withAlpha(colSurface2, 0xff)
-				if a.statusErr {
-					bg = colDangerBg
-				}
-				return fullWidth(gtx, func(gtx layout.Context) layout.Dimensions {
-					msg := label(th, 13, c, a.status).Layout
-					if !a.statusCrypto || a.store == nil {
-						return surface(gtx, bg, withAlpha(c, 0x50), 10, layout.UniformInset(12), msg)
-					}
-					return surface(gtx, bg, withAlpha(c, 0x50), 10, layout.UniformInset(12),
-						func(gtx layout.Context) layout.Dimensions {
-							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-								layout.Rigid(msg),
-								vspace(10),
-								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									return smallButton(gtx, th, &a.crypto.fromStatus, btnGhost, "Encryption settings")
-								}),
-							)
-						})
-				})
-			}),
-			vspace(16),
-		)
-	}
+	children = append(children, vspace(18))
 
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		txt := "Connect"
@@ -430,11 +417,6 @@ func (a *App) formContent(gtx layout.Context, complete bool) layout.Dimensions {
 			return button(gtx, th, &f.connect, btnPrimary, txt)
 		})
 	}))
-
-	if a.store != nil {
-		children = append(children, vspace(18), layout.Rigid(divider), vspace(14), layout.Rigid(a.syncRow),
-			vspace(10), layout.Rigid(a.passwordRow))
-	}
 
 	// On phones the file sits in the app's sandbox, out of the user's reach.
 	if a.cfgPath != "" && !mobile {
@@ -457,14 +439,13 @@ func (a *App) authField(gtx layout.Context) layout.Dimensions {
 	th := a.th
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(fieldLabel(th, "Password or private key")),
-		vspace(6),
+		vspace(fieldLabelGap),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			border := colBorder
 			if f.key == nil && gtx.Focused(&f.password) {
 				border = colAccent
 			}
-			gtx.Constraints.Min.X = gtx.Constraints.Max.X
-			return surface(gtx, colSurface2, border, 10, layout.Inset{Top: 8, Bottom: 8, Left: 12, Right: 6},
+			return fieldBox(gtx, colSurface2, border, 6,
 				func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -529,6 +510,27 @@ func keyChip(gtx layout.Context, th *material.Theme, k *sshkey.Key, clear *widge
 	)
 }
 
+// Metrics of the input and select fields.
+const (
+	fieldHeight   = unit.Dp(36)
+	fieldLabelGap = unit.Dp(4)  // between a label and its field
+	fieldGap      = unit.Dp(11) // between a field and the next label
+)
+
+// fieldBox is the full-width frame of an input or select field, with w
+// centered vertically. It grows when large text needs more than its height.
+func fieldBox(gtx layout.Context, bg, border color.NRGBA, right unit.Dp, w layout.Widget) layout.Dimensions {
+	const pad = 4 // the inset keeps the minimum height for its content
+	gtx.Constraints.Min = image.Pt(gtx.Constraints.Max.X, gtx.Dp(fieldHeight)-2*gtx.Dp(pad))
+	return surface(gtx, bg, border, 10, layout.Inset{Top: pad, Bottom: pad, Left: 12, Right: right},
+		func(gtx layout.Context) layout.Dimensions {
+			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Min.X = gtx.Constraints.Max.X
+				return w(gtx)
+			})
+		})
+}
+
 func fieldLabel(th *material.Theme, txt string) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		l := label(th, 12, colMuted, strings.ToUpper(txt))
@@ -541,14 +543,13 @@ func fieldLabel(th *material.Theme, txt string) layout.Widget {
 func field(gtx layout.Context, th *material.Theme, ed *widget.Editor, title, hint string, mono bool) layout.Dimensions {
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(fieldLabel(th, title)),
-		vspace(6),
+		vspace(fieldLabelGap),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			border := colBorder
 			if gtx.Focused(ed) {
 				border = colAccent
 			}
-			gtx.Constraints.Min.X = gtx.Constraints.Max.X
-			return surface(gtx, colSurface2, border, 10, layout.Inset{Top: 11, Bottom: 11, Left: 12, Right: 12},
+			return fieldBox(gtx, colSurface2, border, 12,
 				func(gtx layout.Context) layout.Dimensions {
 					e := material.Editor(th, ed, hint)
 					e.Color = colText

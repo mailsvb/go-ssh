@@ -34,6 +34,8 @@ type HostKey struct {
 
 // Connection is one stored SSH connection.
 type Connection struct {
+	// Alias, if set, is the name the connection is listed by.
+	Alias    string `yaml:"alias,omitempty"`
 	Host     string `yaml:"host"`
 	Port     int    `yaml:"port"`
 	User     string `yaml:"user"`
@@ -43,11 +45,22 @@ type Connection struct {
 	PrivateKey    string   `yaml:"private_key,omitempty"`
 	KeyPassphrase string   `yaml:"key_passphrase,omitempty"`
 	HostKey       *HostKey `yaml:"host_key,omitempty"`
+	// OS is the operating system vendor found at the last connect, one of
+	// osinfo.Vendors; empty if it is not known.
+	OS string `yaml:"os,omitempty"`
 }
 
 // Label renders the connection as "user@host:port".
 func (c Connection) Label() string {
 	return fmt.Sprintf("%s@%s", c.User, Address(c.Host, c.Port))
+}
+
+// Name is what the connection is listed by: its alias, or its label.
+func (c Connection) Name() string {
+	if c.Alias != "" {
+		return c.Alias
+	}
+	return c.Label()
 }
 
 // Address joins host and port, bracketing IPv6 literals.
@@ -65,9 +78,9 @@ func (c Connection) Same(o Connection) bool {
 
 // Equal reports whether c and o hold the same values in every field.
 func (c Connection) Equal(o Connection) bool {
-	if c.Host != o.Host || c.Port != o.Port || c.User != o.User ||
+	if c.Alias != o.Alias || c.Host != o.Host || c.Port != o.Port || c.User != o.User ||
 		c.Password != o.Password || c.PrivateKey != o.PrivateKey ||
-		c.KeyPassphrase != o.KeyPassphrase {
+		c.KeyPassphrase != o.KeyPassphrase || c.OS != o.OS {
 		return false
 	}
 	return SameHostKey(c.HostKey, o.HostKey)

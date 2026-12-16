@@ -16,6 +16,7 @@ import (
 	"gioui.org/widget"
 
 	"go-ssh/internal/config"
+	"go-ssh/internal/osicon"
 )
 
 const (
@@ -23,6 +24,8 @@ const (
 	tabMaxW     = unit.Dp(220)
 	tabMinW     = unit.Dp(72)
 	tabCloseS   = unit.Dp(18)
+	tabIconS    = unit.Dp(14)
+	tabIconGap  = unit.Dp(7)
 	noticeFor   = 6 * time.Second
 	defaultPort = 22
 )
@@ -159,8 +162,16 @@ func (a *App) layoutTab(gtx layout.Context, tv *terminalView, active bool) layou
 		if active || hovered {
 			fg = colText
 		}
+		textX := pad
+		if tv.os != "" {
+			s := gtx.Dp(tabIconS)
+			off := op.Offset(image.Pt(pad, (sz.Y-s)/2)).Push(gtx.Ops)
+			osicon.Draw(gtx, tv.os, s, fg)
+			off.Pop()
+			textX += s + gtx.Dp(tabIconGap)
+		}
 		// Leave room for the close button on the right.
-		textW := max(0, sz.X-2*pad-closeS-gtx.Dp(4))
+		textW := max(0, sz.X-textX-pad-closeS-gtx.Dp(4))
 		l := label(a.th, 13, fg, tv.tabText)
 		l.MaxLines = 1
 		l.Truncator = "…"
@@ -169,7 +180,7 @@ func (a *App) layoutTab(gtx layout.Context, tv *terminalView, active bool) layou
 		lgtx.Constraints = layout.Constraints{Max: image.Pt(textW, sz.Y)}
 		dims := l.Layout(lgtx)
 		call := m.Stop()
-		off := op.Offset(image.Pt(pad, (sz.Y-dims.Size.Y)/2)).Push(gtx.Ops)
+		off := op.Offset(image.Pt(textX, (sz.Y-dims.Size.Y)/2)).Push(gtx.Ops)
 		call.Add(gtx.Ops)
 		off.Pop()
 		return layout.Dimensions{Size: sz}

@@ -123,6 +123,7 @@ type terminalView struct {
 
 	// Tab in the window's tab bar; tabMenuTag receives right-clicks on it.
 	tabText    string
+	os         string // vendor of the server's OS, for the icon; "" if unknown
 	tabBtn     widget.Clickable
 	tabClose   widget.Clickable
 	tabMenuTag byte
@@ -214,6 +215,9 @@ func (tv *terminalView) start(cols, rows int) {
 			if tv.cols != cols || tv.rows != rows {
 				sh.Resize(tv.cols, tv.rows)
 			}
+			// Not earlier: a server may allow a single session only, and
+			// that one is for the shell.
+			tv.startOSCheck()
 		})
 		<-sh.Done()
 		msg, isErr := "Session to "+tv.label+" closed.", false

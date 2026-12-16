@@ -37,6 +37,10 @@ func index(list []config.Connection) map[string]config.Connection {
 // it. A connection without a base entry on both sides was added on both,
 // and is merged as if base had it empty.
 //
+// The operating system is found out by the app, not set by the user: it
+// causes no conflict, and finding it does not count as a change that keeps
+// a connection the other side deleted.
+//
 // The result has the local order, followed by the connections that only
 // the remote side has, in its order.
 func Merge(base, local, remote []config.Connection) ([]config.Connection, []Conflict) {
@@ -63,7 +67,7 @@ func Merge(base, local, remote []config.Connection) ([]config.Connection, []Conf
 			if len(fields) > 0 {
 				conflicts = append(conflicts, Conflict{Label: l.Label(), Fields: fields})
 			}
-		case inBase && l.Equal(bc):
+		case inBase && unchanged(l, bc):
 			// deleted remotely, unchanged here: gone
 		default:
 			// new here, or changed here after the remote side deleted it
@@ -76,12 +80,18 @@ func Merge(base, local, remote []config.Connection) ([]config.Connection, []Conf
 			continue
 		}
 		seen[k] = true
-		if bc, inBase := b[k]; inBase && rc.Equal(bc) {
+		if bc, inBase := b[k]; inBase && unchanged(rc, bc) {
 			continue // deleted here, unchanged remotely: gone
 		}
 		out = append(out, rc.Clone())
 	}
 	return out, conflicts
+}
+
+// unchanged reports whether the user left c as it was in base.
+func unchanged(c, base config.Connection) bool {
+	c.OS = base.OS
+	return c.Equal(base)
 }
 
 // merge3 merges one connection field by field. Host, port and user are its
@@ -100,6 +110,7 @@ func merge3(b, l, r config.Connection) (config.Connection, []string) {
 			conflicts = append(conflicts, name)
 		}
 	}
+	str("alias", b.Alias, l.Alias, r.Alias, &m.Alias)
 	str("password", b.Password, l.Password, r.Password, &m.Password)
 	str("private key", b.PrivateKey, l.PrivateKey, r.PrivateKey, &m.PrivateKey)
 	str("key passphrase", b.KeyPassphrase, l.KeyPassphrase, r.KeyPassphrase, &m.KeyPassphrase)
@@ -109,6 +120,11 @@ func merge3(b, l, r config.Connection) (config.Connection, []string) {
 		m.HostKey = r.Clone().HostKey
 	default:
 		conflicts = append(conflicts, "host key")
+	}
+	// A version that does not know the field drops it, so a missing value
+	// never replaces a known one.
+	if l.OS == "" || (l.OS == b.OS && r.OS != "") {
+		m.OS = r.OS
 	}
 	return m, conflicts
 }

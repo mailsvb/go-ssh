@@ -181,6 +181,8 @@ internal/hostkey        fingerprints and randomart
 internal/keylogin       key login check, add/remove keys in authorized_keys
 internal/native         native dialogs and file drag & drop (macOS, Windows),
                         document pickers (iOS, Android)
+internal/osicon         OS vendor logos as single-colour icons, and their generator
+internal/osinfo         finds out which operating system the server runs
 internal/remotefs       shell cwd detection and directory listing (files panel)
 internal/sshclient      dial, auth, host key callback, PTY shell, pipes
 internal/sshkey         private keys: pasted OpenSSH text, key files, PuTTY .ppk

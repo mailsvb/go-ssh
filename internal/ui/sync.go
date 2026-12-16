@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"gioui.org/font"
 	"gioui.org/layout"
 	"gioui.org/widget"
 
@@ -37,21 +36,18 @@ type syncState struct {
 	form syncForm
 }
 
-// syncForm is the sync settings card.
+// syncForm is the sync section of the settings card.
 type syncForm struct {
-	open                        bool
-	url, token, pin             widget.Editor
-	settings, now, save, cancel widget.Clickable
-	off, enterPassword          widget.Clickable
-	changePassword              widget.Clickable
-	err                         string
+	url, token, pin               widget.Editor
+	now, save, off, enterPassword widget.Clickable
+	err                           string
 }
 
 func (f *syncForm) editors() []*widget.Editor {
 	return []*widget.Editor{&f.url, &f.token, &f.pin}
 }
 
-// show opens the form with the current settings.
+// show fills the form with the current settings.
 func (f *syncForm) show(s *config.SyncSettings) {
 	for _, e := range f.editors() {
 		e.SingleLine = true
@@ -65,7 +61,6 @@ func (f *syncForm) show(s *config.SyncSettings) {
 	f.token.SetText(v.Token)
 	f.pin.SetText(v.CertSHA256)
 	f.err = ""
-	f.open = true
 }
 
 // values returns the settings in the form on top of old, whose earlier
@@ -209,28 +204,20 @@ func (a *App) syncFailed(err error) {
 		msg = "Sync failed: " + err.Error()
 	}
 	a.sync.status, a.sync.statusErr = msg, true
-	if a.current() != nil {
-		a.tabs.notify(msg, true)
+	// The sync section shows the status itself.
+	if a.current() != nil || !a.settings.open || a.settings.section != settingsSync {
+		a.showErrorFix(msg, "Sync settings", settingsSync)
 	}
 }
 
 // handleSyncForm processes the sync buttons.
 func (a *App) handleSyncForm(gtx layout.Context) {
 	f := &a.sync.form
-	if f.settings.Clicked(gtx) {
-		f.show(a.cfg.Sync)
-	}
 	if f.now.Clicked(gtx) {
 		a.startSync()
 	}
 	if f.enterPassword.Clicked(gtx) {
 		a.openLock(lockRemote)
-	}
-	if f.changePassword.Clicked(gtx) {
-		a.openLock(lockChange)
-	}
-	if f.cancel.Clicked(gtx) {
-		f.open = false
 	}
 	if f.off.Clicked(gtx) {
 		a.cfg.Sync = nil
@@ -239,7 +226,7 @@ func (a *App) handleSyncForm(gtx layout.Context) {
 			return
 		}
 		a.sync.status, a.sync.statusErr, a.sync.wrongPassword = "", false, false
-		f.open = false
+		f.show(nil)
 	}
 	if f.save.Clicked(gtx) {
 		v := f.values(a.cfg.Sync)
@@ -256,112 +243,75 @@ func (a *App) handleSyncForm(gtx layout.Context) {
 			f.err = "Cannot save the config file: " + err.Error()
 			return
 		}
-		f.open = false
+		f.err = ""
 		a.startSync()
 	}
 }
 
-// syncRow is the sync line at the foot of the connect card.
+// syncRow shows how the last sync went, with a button to sync again or to
+// enter the password another device set. It is only shown while sync is on.
 func (a *App) syncRow(gtx layout.Context) layout.Dimensions {
 	th := a.th
 	f := &a.sync.form
-	enabled := a.cfg.Sync.Enabled()
-	text, c := "Sync connections with other devices through a go-fs server.", colMuted
-	switch {
-	case a.sync.status != "":
+	text, c := "Sync is on.", colMuted
+	if a.sync.status != "" {
 		text = a.sync.status
 		if a.sync.statusErr {
 			c = colDanger
 		}
-	case enabled:
-		text = "Sync is on."
 	}
 	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			l := label(th, 12, c, text)
-			l.MaxLines = 3
-			l.Truncator = "…"
 			return l.Layout(gtx)
 		}),
 		hspace(8),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			if !enabled || !a.sync.wrongPassword || a.sync.running {
-				return layout.Dimensions{}
-			}
-			return layout.Inset{Right: 8}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			if a.sync.wrongPassword && !a.sync.running {
 				return button(gtx, th, &f.enterPassword, btnGhost, "Enter password")
-			})
-		}),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			if !enabled || (a.sync.wrongPassword && !a.sync.running) {
-				return layout.Dimensions{}
 			}
 			if a.sync.running {
 				gtx = gtx.Disabled()
 			}
-			return layout.Inset{Right: 8}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return button(gtx, th, &f.now, btnGhost, "Sync now")
-			})
-		}),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			txt := "Set up"
-			if enabled {
-				txt = "Settings"
-			}
-			return button(gtx, th, &f.settings, btnGhost, txt)
+			return button(gtx, th, &f.now, btnGhost, "Sync now")
 		}),
 	)
 }
 
-// syncContent is the sync settings card, shown in place of the connect
-// form.
+// syncContent is the sync section of the settings card.
 func (a *App) syncContent(gtx layout.Context) layout.Dimensions {
 	f := &a.sync.form
 	th := a.th
 	children := []layout.FlexChild{
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			l := label(th, 24, colText, "Sync")
-			l.Font.Weight = font.Bold
-			return l.Layout(gtx)
-		}),
 		vspace(4),
 		layout.Rigid(label(th, 13, colMuted, "Stored connections are kept in one file on a go-fs server, "+
 			"encrypted on this device with the app password. Use the same URL, token and app password on every device.").Layout),
-		vspace(20),
+		vspace(16),
+	}
+	if a.cfg.Sync.Enabled() {
+		children = append(children, layout.Rigid(a.syncRow), vspace(16))
+	}
+	children = append(children,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return field(gtx, th, &f.url, "File URL", "https://fs.example/go-ssh/config.sync", true)
 		}),
-		vspace(14),
+		vspace(fieldGap),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return field(gtx, th, &f.token, "go-fs token", "Bearer token for the file", false)
 		}),
-		vspace(14),
+		vspace(fieldGap),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return field(gtx, th, &f.pin, "Certificate SHA-256 (optional)", "Only for a self-signed certificate", true)
 		}),
 		vspace(18),
-	}
-	if f.err != "" {
-		children = append(children,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return fullWidth(gtx, func(gtx layout.Context) layout.Dimensions {
-					return surface(gtx, colDangerBg, withAlpha(colDanger, 0x50), 10, layout.UniformInset(12),
-						label(th, 13, colDanger, f.err).Layout)
-				})
-			}),
-			vspace(16),
-		)
-	}
+	)
+	children = append(children, formMessage(th, f.err, "")...)
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		btns := []layout.FlexChild{
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				return fullWidth(gtx, func(gtx layout.Context) layout.Dimensions {
 					return button(gtx, th, &f.save, btnPrimary, "Save and sync")
 				})
-			}),
-			hspace(8),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return button(gtx, th, &f.cancel, btnGhost, "Cancel")
 			}),
 		}
 		if a.cfg.Sync != nil {

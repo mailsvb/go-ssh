@@ -40,8 +40,10 @@ type lockState struct {
 	resetAsk                 bool
 	busy                     bool
 	err                      string
-	focus                    *widget.Editor
-	scroll                   layout.List
+	// note is shown while there is no err.
+	note   string
+	focus  *widget.Editor
+	scroll layout.List
 }
 
 func (l *lockState) editors() []*widget.Editor {
@@ -73,7 +75,6 @@ func (a *App) openLock(mode lockMode) {
 	if f := l.fields(); len(f) > 0 {
 		l.focus = f[0]
 	}
-	a.sync.form.open = false
 	a.w.Invalidate()
 }
 
@@ -200,7 +201,9 @@ func (a *App) submitLock() {
 				if a.cfg.Sync.Enabled() {
 					a.cfg.Sync.AddLegacy(old)
 				}
-				a.rekey(st, "Password changed.")
+				if a.rekey(st) {
+					a.crypto.note = "Password changed."
+				}
 			}
 		})
 
@@ -231,7 +234,7 @@ func (a *App) submitLock() {
 				// The other device's password is this device's one now; the
 				// synced file needs no other.
 				a.cfg.Sync.LegacyPassphrases = nil
-				a.rekey(st, "The app password is now the one of the synced file.")
+				a.rekey(st)
 			}
 		})
 	}
@@ -270,14 +273,15 @@ func (a *App) unlocked(st *config.Store, cfg *config.Config) {
 }
 
 // rekey writes the config and the sync state with the store of a new
-// password, then syncs, so the synced file follows.
-func (a *App) rekey(st *config.Store, msg string) {
+// password, then syncs, so the synced file follows. It reports whether the
+// config could be written.
+func (a *App) rekey(st *config.Store) bool {
 	old := a.store
 	statePath := configsync.StatePath(st.Path)
 	state, stateErr := configsync.LoadState(statePath, old)
 	if err := st.SaveVerified(a.cfg); err != nil {
 		a.lockFailed(err)
-		return
+		return false
 	}
 	a.store = st
 	// Without a state the next sync merges without a base and loses
@@ -286,9 +290,9 @@ func (a *App) rekey(st *config.Store, msg string) {
 		config.RemoveIfExists(statePath)
 	}
 	a.closeLock()
-	a.setStatus(msg, false)
 	a.sync.wrongPassword = false
 	a.startSync()
+	return true
 }
 
 // cleanupLegacy encrypts a plaintext sync state of an older version and
@@ -300,7 +304,7 @@ func (a *App) cleanupLegacy() {
 		err = config.RemoveIfExists(a.loc.LegacyPath())
 	}
 	if err != nil {
-		a.setStatus("The config is encrypted, but the old plaintext files could not be removed: "+err.Error(), true)
+		a.showError("The config is encrypted, but the old plaintext files could not be removed: " + err.Error())
 	}
 }
 
@@ -318,7 +322,7 @@ func (a *App) startOver() {
 		return
 	}
 	a.openLock(lockCreate)
-	a.setStatus("The old config file was kept as "+config.FileName+".old.", false)
+	a.lock.note = "The old config file was kept as " + config.FileName + ".old."
 }
 
 // handleLock processes the card's input.
@@ -438,30 +442,12 @@ func (a *App) lockContent(gtx layout.Context) layout.Dimensions {
 				}
 				return field(gtx, th, e, n[0], n[1], false)
 			}),
-			vspace(14),
+			vspace(fieldGap),
 		)
 	}
-	children = append(children, vspace(4))
+	children = append(children, vspace(5))
 
-	status, statusErr := l.err, true
-	if status == "" && a.status != "" {
-		status, statusErr = a.status, a.statusErr
-	}
-	if status != "" {
-		children = append(children,
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				c, bg := colMuted, withAlpha(colSurface2, 0xff)
-				if statusErr {
-					c, bg = colDanger, colDangerBg
-				}
-				return fullWidth(gtx, func(gtx layout.Context) layout.Dimensions {
-					return surface(gtx, bg, withAlpha(c, 0x50), 10, layout.UniformInset(12), label(th, 13, c, status).Layout)
-				})
-			}),
-			vspace(16),
-		)
-	}
-
+	children = append(children, formMessage(th, l.err, l.note)...)
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		btns := []layout.FlexChild{
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -517,7 +503,7 @@ func (a *App) lockContent(gtx layout.Context) layout.Dimensions {
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 }
 
-// passwordRow is the app password line at the foot of the connect card.
+// passwordRow is the app password line of the security settings.
 func (a *App) passwordRow(gtx layout.Context) layout.Dimensions {
 	th := a.th
 	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
@@ -526,7 +512,7 @@ func (a *App) passwordRow(gtx layout.Context) layout.Dimensions {
 		}),
 		hspace(8),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return button(gtx, th, &a.sync.form.changePassword, btnGhost, "Change password")
+			return button(gtx, th, &a.crypto.changePassword, btnGhost, "Change password")
 		}),
 	)
 }

@@ -51,12 +51,26 @@ func hk(fp string) func(*config.Connection) {
 	}
 }
 
+func alias(name string) func(*config.Connection) {
+	return func(c *config.Connection) { c.Alias = name }
+}
+
+func system(os string) func(*config.Connection) {
+	return func(c *config.Connection) { c.OS = os }
+}
+
 func labels(list []config.Connection) string {
 	var s []string
 	for _, c := range list {
 		v := c.Label() + "/" + c.Password
 		if c.HostKey != nil {
 			v += "/" + c.HostKey.Fingerprint
+		}
+		if c.Alias != "" {
+			v += "/as " + c.Alias
+		}
+		if c.OS != "" {
+			v += "/on " + c.OS
 		}
 		s = append(s, v)
 	}
@@ -100,6 +114,33 @@ func TestMerge(t *testing.T) {
 		{"host key on both sides differs", nil,
 			[]config.Connection{conn("root", "a", hk("X"))}, []config.Connection{conn("root", "a", hk("Y"))},
 			"root@a:22//X", 1},
+		{"alias set remotely, password changed here", []config.Connection{conn("root", "a", nil)},
+			[]config.Connection{conn("root", "a", pw("2"))}, []config.Connection{conn("root", "a", alias("web"))},
+			"root@a:22/2/as web", 0},
+		{"alias removed here", []config.Connection{conn("root", "a", alias("web"))},
+			[]config.Connection{conn("root", "a", nil)}, []config.Connection{conn("root", "a", alias("web"))},
+			"root@a:22/", 0},
+		{"alias differs on both sides", []config.Connection{conn("root", "a", nil)},
+			[]config.Connection{conn("root", "a", alias("L"))}, []config.Connection{conn("root", "a", alias("R"))},
+			"root@a:22//as L", 1},
+		{"system found remotely", []config.Connection{conn("root", "a", nil)},
+			[]config.Connection{conn("root", "a", pw("2"))}, []config.Connection{conn("root", "a", system("arch"))},
+			"root@a:22/2/on arch", 0},
+		{"system found here", []config.Connection{conn("root", "a", system("arch"))},
+			[]config.Connection{conn("root", "a", system("suse"))}, []config.Connection{conn("root", "a", system("arch"))},
+			"root@a:22//on suse", 0},
+		{"system differs on both sides", nil,
+			[]config.Connection{conn("root", "a", system("suse"))}, []config.Connection{conn("root", "a", system("arch"))},
+			"root@a:22//on suse", 0},
+		{"system dropped by an older version", []config.Connection{conn("root", "a", system("arch"))},
+			[]config.Connection{conn("root", "a", system("arch"))}, []config.Connection{conn("root", "a", pw("2"))},
+			"root@a:22/2/on arch", 0},
+		{"remote deleted, only the system found here", []config.Connection{conn("root", "a", nil)},
+			[]config.Connection{conn("root", "a", system("arch"))}, nil,
+			"", 0},
+		{"local deleted, only the system found remotely", []config.Connection{conn("root", "a", nil)},
+			nil, []config.Connection{conn("root", "a", system("arch"))},
+			"", 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

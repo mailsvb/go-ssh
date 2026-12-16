@@ -3,6 +3,7 @@ package ui
 import (
 	"image"
 	"image/color"
+	"slices"
 
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
@@ -10,15 +11,29 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
+	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
+
+	"go-ssh/internal/osicon"
+)
+
+// vendorIconS and vendorIconGap are the size of the icons in front of the
+// items and their distance to the text.
+const (
+	vendorIconS   = unit.Dp(16)
+	vendorIconGap = unit.Dp(9)
 )
 
 // dropdown is a minimal select field: a button that opens a floating list.
 // With deletable set, every item has a delete button, which asks before
 // the item is reported by deleted.
 type dropdown struct {
-	items     []string
+	items []string
+	// icons are the OS vendors whose icons stand in front of the items, by
+	// index. An item without one leaves the space free, so the names line
+	// up, unless no item has one.
+	icons     []string
 	current   int // -1 = none
 	open      bool
 	toggle    widget.Clickable
@@ -134,14 +149,19 @@ func (d *dropdown) layout(gtx layout.Context, th *material.Theme, placeholder st
 		if d.toggle.Hovered() {
 			bg = colSurface3
 		}
-		gtx.Constraints.Min.X = gtx.Constraints.Max.X
-		return surface(gtx, bg, border, 10, layout.Inset{Top: 11, Bottom: 11, Left: 12, Right: 12},
+		return fieldBox(gtx, bg, border, 12,
 			func(gtx layout.Context) layout.Dimensions {
 				txt, c := placeholder, withAlpha(colMuted, 0xc0)
 				if d.current >= 0 {
 					txt, c = d.items[d.current], colText
 				}
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						if d.vendor(d.current) == "" {
+							return layout.Dimensions{}
+						}
+						return d.layoutIcon(gtx, d.current)
+					}),
 					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 						l := monoLabel(th, 14, c, txt)
 						l.MaxLines = 1
@@ -187,6 +207,25 @@ func (d *dropdown) layout(gtx layout.Context, th *material.Theme, placeholder st
 	return dims
 }
 
+// vendor returns the vendor whose icon item i has, or "".
+func (d *dropdown) vendor(i int) string {
+	if i < 0 || i >= len(d.icons) {
+		return ""
+	}
+	return d.icons[i]
+}
+
+// layoutIcon draws the icon of item i and the gap after it. It takes no
+// room if no item has an icon.
+func (d *dropdown) layoutIcon(gtx layout.Context, i int) layout.Dimensions {
+	if !slices.ContainsFunc(d.icons, func(v string) bool { return v != "" }) {
+		return layout.Dimensions{}
+	}
+	s := gtx.Dp(vendorIconS)
+	osicon.Draw(gtx, d.vendor(i), s, colText)
+	return layout.Dimensions{Size: image.Pt(s+gtx.Dp(vendorIconGap), s)}
+}
+
 // layoutItem draws one row of the open menu: the item, and its delete
 // button or the question whether to delete it.
 func (d *dropdown) layoutItem(gtx layout.Context, th *material.Theme, i int) layout.Dimensions {
@@ -224,8 +263,15 @@ func (d *dropdown) layoutItem(gtx layout.Context, th *material.Theme, i int) lay
 					return d.options[i].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						pointer.CursorPointer.Add(gtx.Ops)
 						gtx.Constraints.Min.X = gtx.Constraints.Max.X
-						return layout.Inset{Top: 9, Bottom: 9, Left: 10, Right: 10}.Layout(gtx,
-							monoLabel(th, 14, colText, d.items[i]).Layout)
+						l := monoLabel(th, 14, colText, d.items[i])
+						l.MaxLines = 1
+						l.Truncator = "…"
+						return layout.Inset{Top: 8, Bottom: 8, Left: 10, Right: 10}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions { return d.layoutIcon(gtx, i) }),
+								layout.Flexed(1, l.Layout),
+							)
+						})
 					})
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {

@@ -257,3 +257,20 @@ func gearIcon(gtx layout.Context, s int, c color.NRGBA) {
 		p.Close()
 	})
 }
+
+// shieldIcon is a shield with a check mark: "security".
+func shieldIcon(gtx layout.Context, s int, c color.NRGBA) {
+	f := float32(s)
+	strokePath(gtx, iconStroke(gtx), c, func(p *clip.Path) {
+		p.MoveTo(f32.Pt(f*0.5, f*0.08))
+		p.LineTo(f32.Pt(f*0.86, f*0.22))
+		p.LineTo(f32.Pt(f*0.86, f*0.48))
+		p.QuadTo(f32.Pt(f*0.86, f*0.78), f32.Pt(f*0.5, f*0.93))
+		p.QuadTo(f32.Pt(f*0.14, f*0.78), f32.Pt(f*0.14, f*0.48))
+		p.LineTo(f32.Pt(f*0.14, f*0.22))
+		p.Close()
+		p.MoveTo(f32.Pt(f*0.33, f*0.5))
+		p.LineTo(f32.Pt(f*0.46, f*0.63))
+		p.LineTo(f32.Pt(f*0.68, f*0.37))
+	})
+}

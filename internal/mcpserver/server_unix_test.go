@@ -156,7 +156,15 @@ func TestTools(t *testing.T) {
 		t.Errorf("status: %q", got)
 	}
 	fails("no command", "interrupt_command", args{"connection": e.id})
-	ok("run_command", args{"connection": e.id, "command": "sleep 60", "wait_seconds": 0})
+	// Ctrl-C only gives an exit code once the program runs: a shell that is
+	// still about to start it goes back to its prompt instead.
+	got := ok("run_command", args{"connection": e.id, "command": "sh -c 'echo up; exec sleep 60'", "wait_seconds": 0})
+	for deadline := time.Now().Add(10 * time.Second); !strings.HasSuffix(got, "\nup"); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("not started: %q", got)
+		}
+		got = ok("command_status", args{"connection": e.id, "wait_seconds": 0})
+	}
 	if got := ok("interrupt_command", args{"connection": e.id}); !strings.Contains(got, "exit code 130") {
 		t.Errorf("interrupt: %q", got)
 	}
@@ -291,6 +299,18 @@ func TestOnlyThePathAnswers(t *testing.T) {
 	}
 	if c := post(base+secret, map[string]string{"Sec-Fetch-Site": "cross-site"}); c != 404 {
 		t.Errorf("cross-site: %d", c)
+	}
+}
+
+// The port is free as soon as Close returns, even right after Start.
+func TestRestartOnSamePort(t *testing.T) {
+	s := config.MCPSettings{Enabled: true, Port: freePort(t), Path: config.NewMCPPath()}
+	for i := range 200 {
+		srv, err := Start(s, &conn.Registry{}, nil)
+		if err != nil {
+			t.Fatalf("start %d: %v", i, err)
+		}
+		srv.Close()
 	}
 }
 

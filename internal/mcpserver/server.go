@@ -119,8 +119,14 @@ func (s *Server) URL() string {
 }
 
 // Close stops listening and ends all requests. Commands that run in a
-// terminal go on there.
-func (s *Server) Close() error { return s.http.Close() }
+// terminal go on there. The port is free when it returns.
+func (s *Server) Close() error {
+	err := s.http.Close()
+	// http.Server only closes a listener that Serve has got to, which may
+	// not be the case yet. Closing it twice does no harm.
+	s.ln.Close()
+	return err
+}
 
 // lanAddr returns an IPv4 address of this computer on a local network, or
 // "".

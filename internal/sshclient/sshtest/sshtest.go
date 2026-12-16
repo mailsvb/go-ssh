@@ -10,10 +10,12 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"os/exec"
 	"sync"
 	"testing"
 
+	"github.com/creack/pty"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
@@ -32,6 +34,9 @@ type Options struct {
 	// hang) with the local /bin/sh -c, with Env added to the environment.
 	LocalShell bool
 	Env        []string
+	// Shell is a program and its arguments to run on a terminal as the
+	// interactive shell, instead of the one that echoes its input.
+	Shell []string
 	// MaxSessions refuses session channels beyond this many open at once
 	// per connection (0: no limit), like OpenSSH's MaxSessions.
 	MaxSessions int
@@ -207,13 +212,39 @@ func (s *Server) handle(nc net.Conn, cfg *ssh.ServerConfig) {
 
 // serve answers the requests of one session channel until it closes.
 func (s *Server) serve(ch ssh.Channel, creqs <-chan *ssh.Request, ended func()) {
+	size := &pty.Winsize{Cols: 80, Rows: 24}
+	var tty *os.File // terminal of Options.Shell
 	for r := range creqs {
 		switch r.Type {
-		case "pty-req", "env":
+		case "env":
+			r.Reply(true, nil)
+		case "pty-req":
+			var p struct {
+				Term             string
+				Cols, Rows, W, H uint32
+				Modes            string
+			}
+			if ssh.Unmarshal(r.Payload, &p) == nil {
+				size.Cols, size.Rows = uint16(p.Cols), uint16(p.Rows)
+			}
 			r.Reply(true, nil)
 		case "shell":
+			if len(s.opts.Shell) == 0 {
+				r.Reply(true, nil)
+				go echoShell(ch)
+				continue
+			}
+			c := exec.Command(s.opts.Shell[0], s.opts.Shell[1:]...)
+			c.Env = append(append(c.Environ(), "TERM=xterm-256color"), s.opts.Env...)
+			f, err := pty.StartWithSize(c, size)
+			if err != nil {
+				io.WriteString(ch.Stderr(), err.Error())
+				r.Reply(false, nil)
+				continue
+			}
+			tty = f
 			r.Reply(true, nil)
-			go echoShell(ch)
+			go ptyShell(ch, c, f)
 		case "exec":
 			var req struct{ Cmd string }
 			ssh.Unmarshal(r.Payload, &req)
@@ -241,10 +272,26 @@ func (s *Server) serve(ch ssh.Channel, creqs <-chan *ssh.Request, ended func()) 
 			s.mu.Lock()
 			s.winSize = [2]uint32{w.Cols, w.Rows}
 			s.mu.Unlock()
+			if tty != nil {
+				pty.Setsize(tty, &pty.Winsize{Cols: uint16(w.Cols), Rows: uint16(w.Rows)})
+			}
 		default:
 			r.Reply(false, nil)
 		}
 	}
+}
+
+// ptyShell connects ch to the terminal f of the shell c until either ends.
+func ptyShell(ch ssh.Channel, c *exec.Cmd, f *os.File) {
+	go func() {
+		io.Copy(f, ch) // ends when the client closes the channel
+		c.Process.Kill()
+	}()
+	io.Copy(ch, f)
+	c.Wait()
+	f.Close()
+	exitStatus(ch, uint32(max(c.ProcessState.ExitCode(), 0)))
+	ch.Close()
 }
 
 // echoShell greets, echoes input and exits on "exit".

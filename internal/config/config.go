@@ -5,6 +5,8 @@ package config
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -184,11 +186,55 @@ func (s *CryptoSettings) Clone() *CryptoSettings {
 	}
 }
 
+// DefaultMCPPort is the port the MCP server listens on unless another one is
+// set. MCP has no port of its own; 8000 is what many MCP servers use.
+const DefaultMCPPort = 8000
+
+// MCPSettings configure the MCP server, which lets AI agents use the open
+// connections. Like the sync settings they stay on this device; nil means
+// the server is off.
+type MCPSettings struct {
+	Enabled bool `yaml:"enabled"`
+	// AllInterfaces listens on every network interface instead of on this
+	// computer only.
+	AllInterfaces bool `yaml:"all_interfaces,omitempty"`
+	// Port is the TCP port, 0 for DefaultMCPPort.
+	Port int `yaml:"port,omitempty"`
+	// Path is the random URL path the server answers on, with its leading
+	// slash. Knowing it is what allows access.
+	Path string `yaml:"path,omitempty"`
+}
+
+// ListenPort is the port to listen on.
+func (s *MCPSettings) ListenPort() int {
+	if s == nil || s.Port == 0 {
+		return DefaultMCPPort
+	}
+	return s.Port
+}
+
+// Clone returns a copy of s; nil stays nil.
+func (s *MCPSettings) Clone() *MCPSettings {
+	if s == nil {
+		return nil
+	}
+	c := *s
+	return &c
+}
+
+// NewMCPPath returns a new random path for MCPSettings.
+func NewMCPPath() string {
+	b := make([]byte, 16)
+	rand.Read(b) // never fails
+	return "/" + hex.EncodeToString(b)
+}
+
 // Config is the content of the config file.
 type Config struct {
 	Connections []Connection    `yaml:"connections"`
 	Sync        *SyncSettings   `yaml:"sync,omitempty"`
 	Crypto      *CryptoSettings `yaml:"crypto,omitempty"`
+	MCP         *MCPSettings    `yaml:"mcp,omitempty"`
 }
 
 // Find returns the stored connection matching user, host and port.
@@ -228,7 +274,7 @@ func (c *Config) Delete(user, host string, port int) bool {
 
 // Clone returns a deep copy of c.
 func (c *Config) Clone() *Config {
-	out := &Config{Connections: CloneConnections(c.Connections), Crypto: c.Crypto.Clone()}
+	out := &Config{Connections: CloneConnections(c.Connections), Crypto: c.Crypto.Clone(), MCP: c.MCP.Clone()}
 	if c.Sync != nil {
 		s := *c.Sync
 		s.LegacyPassphrases = slices.Clone(s.LegacyPassphrases)

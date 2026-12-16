@@ -17,6 +17,8 @@ The gear in the top right corner opens the settings:
 - **Security**: the [encryption algorithms](configuration.md#encryption-algorithms)
   offered to servers, and the [app password](configuration.md#the-app-password)
 - **Sync**: [syncing connections](sync.md) with other devices
+- **MCP server**: letting [AI agents](mcp.md) use your open sessions (not on
+  phones and tablets)
 
 ### Operating system icons
 

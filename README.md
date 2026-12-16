@@ -84,6 +84,11 @@ Keep saved connections in step through a file on a
 (scrypt + XChaCha20-Poly1305) and merged per connection and per field, so
 edits on two devices both survive.
 
+#### 🤖 Let AI agents help
+An optional [MCP server](docs/mcp.md) lets agents run commands in your open
+sessions, right in the terminal where you can watch, and upload or download
+files. They do not get your stored passwords or keys. Off by default.
+
 #### 📱 Built for touch, too
 On phones and tablets a key bar adds Esc, Tab, Ctrl, arrows and Paste. Swipe
 to scroll back, long-press to select, and use the system file picker for
@@ -161,6 +166,7 @@ iOS, Android and the app icons are covered in the [build guide](docs/building.md
 | [SSH keys](docs/ssh-keys.md) | Key formats, key login, Setup SSH login |
 | [Configuration](docs/configuration.md) | Where the encrypted config lives, the app password, migration, encryption algorithms |
 | [Sync](docs/sync.md) | Setting up encrypted sync through go-fs |
+| [MCP server](docs/mcp.md) | Letting AI agents use your open sessions |
 
 > [!NOTE]
 > Passwords, keys and key passphrases are stored in `config.enc`, encrypted
@@ -175,10 +181,12 @@ main.go                 window setup (starts maximized)
 internal/config         encrypted config load/save, path resolution, migration
 internal/configsync     encrypted sync of connections through go-fs
 internal/seal           password-based file encryption (scrypt, XChaCha20)
-internal/conn           one connection's services: shell, exec, file access,
-                        root through sudo (root SFTP), channel budget
+internal/conn           one connection's services: shell, commands typed into
+                        it, exec, file access, root through sudo (root SFTP),
+                        channel budget; registry of the open connections
 internal/hostkey        fingerprints and randomart
 internal/keylogin       key login check, add/remove keys in authorized_keys
+internal/mcpserver      MCP server over HTTP for AI agents
 internal/native         native dialogs and file drag & drop (macOS, Windows),
                         document pickers (iOS, Android)
 internal/osicon         OS vendor logos as single-colour icons, and their generator

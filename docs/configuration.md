@@ -109,7 +109,8 @@ Entries are identified by `user` + `host` + `port`. To delete one, open
 **Saved connections**, press the bin next to the entry and confirm. With
 sync on, the deletion reaches the other devices too.
 
-The `sync:` block holds the settings for [syncing connections](sync.md).
+The `sync:` block holds the settings for [syncing connections](sync.md), the
+`mcp:` block those of the [MCP server](mcp.md#settings-in-the-config-file).
 
 ## Encryption algorithms
 

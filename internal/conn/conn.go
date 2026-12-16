@@ -1,8 +1,9 @@
 // Package conn is the layer between the UI and one SSH connection. A Conn
 // owns the connection and hands out its services: the interactive shell,
-// hidden commands (exec) and file access (FS), each as the login user or,
-// through Root, as root. Hidden channels share a budget, so the server's
-// session limit is never hit by accident.
+// commands typed into that shell (Run), hidden commands (Exec) and file
+// access (FS), the latter two as the login user or, through Root, as root.
+// Hidden channels share a budget, so the server's session limit is never hit
+// by accident.
 package conn
 
 import (
@@ -51,6 +52,13 @@ type Conn struct {
 	fs     transfer.RemoteFS // login user's file access, nil until FS
 	sc     *sftp.Client      // behind fs when it is SFTP
 	closed bool
+
+	// The interactive shell and the commands typed into it, see Run.
+	shell    *sshclient.Shell
+	tap      *shellTap
+	shellPID int      // the shell's process on the server, 0 if unknown
+	starting bool     // Run is typing a command
+	last     *command // started last, nil if none
 }
 
 // New takes over c. Close the Conn, not c, when done.
@@ -76,9 +84,18 @@ func (cn *Conn) OffersPublicKey() bool { return cn.c.OffersPublicKey() }
 func (cn *Conn) Login() Login { return cn.login }
 
 // Shell opens the interactive shell with a PTY of the given size. It does
-// not count against the budget of hidden channels.
+// not count against the budget of hidden channels. A connection has one
+// interactive shell; it is the one Run types commands into.
 func (cn *Conn) Shell(cols, rows int, out io.Writer) (*sshclient.Shell, error) {
-	return cn.c.StartShell(cols, rows, out)
+	tap := &shellTap{out: out}
+	sh, err := cn.c.StartShell(cols, rows, tap)
+	if err != nil {
+		return nil, err
+	}
+	cn.mu.Lock()
+	cn.shell, cn.tap = sh, tap
+	cn.mu.Unlock()
+	return sh, nil
 }
 
 // Exec runs cmd as the login user in a hidden session; see

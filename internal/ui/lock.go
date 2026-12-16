@@ -270,6 +270,7 @@ func (a *App) unlocked(st *config.Store, cfg *config.Config) {
 	a.cfgPath = st.Path
 	a.closeLock()
 	a.startSync()
+	a.startMCP()
 }
 
 // rekey writes the config and the sync state with the store of a new

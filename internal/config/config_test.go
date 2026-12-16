@@ -348,3 +348,35 @@ func TestOS(t *testing.T) {
 		t.Errorf("an unknown OS is written: %v\n%s", err, plain)
 	}
 }
+
+func TestMCPSettings(t *testing.T) {
+	var off *MCPSettings
+	if off.Clone() != nil || off.ListenPort() != DefaultMCPPort {
+		t.Fatal("nil settings")
+	}
+	if a, b := NewMCPPath(), NewMCPPath(); a == b || len(a) != 33 || a[0] != '/' {
+		t.Fatalf("paths %q, %q", a, b)
+	}
+
+	st, err := NewStore(filepath.Join(t.TempDir(), FileName), "password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Config{}
+	if data, _ := Marshal(c); strings.Contains(string(data), "mcp") {
+		t.Errorf("default config mentions mcp: %s", data)
+	}
+	c.MCP = &MCPSettings{Enabled: true, AllInterfaces: true, Port: 9000, Path: NewMCPPath()}
+	if err := st.SaveVerified(c); err != nil {
+		t.Fatal(err)
+	}
+	back, err := st.Load()
+	if err != nil || back.MCP == nil || *back.MCP != *c.MCP {
+		t.Fatalf("read back %+v, %v", back.MCP, err)
+	}
+	cl := c.Clone()
+	cl.MCP.Port = 1
+	if c.MCP.Port != 9000 {
+		t.Error("Clone shares the MCP settings")
+	}
+}

@@ -324,6 +324,10 @@ type Shell struct {
 	done    chan struct{}
 	err     error
 	once    sync.Once
+
+	wmu        sync.Mutex // one Write at a time, so input is not mixed
+	smu        sync.Mutex
+	cols, rows int
 }
 
 // StartShell opens a PTY session of the given size, copying all remote
@@ -354,7 +358,7 @@ func (c *Client) StartShell(cols, rows int, out io.Writer) (*Shell, error) {
 		sess.Close()
 		return nil, fmt.Errorf("start shell: %w", err)
 	}
-	s := &Shell{session: sess, stdin: stdin, done: make(chan struct{})}
+	s := &Shell{session: sess, stdin: stdin, done: make(chan struct{}), cols: cols, rows: rows}
 	go func() {
 		s.err = sess.Wait()
 		close(s.done)
@@ -362,11 +366,27 @@ func (c *Client) StartShell(cols, rows int, out io.Writer) (*Shell, error) {
 	return s, nil
 }
 
-// Write sends input to the remote shell.
-func (s *Shell) Write(p []byte) (int, error) { return s.stdin.Write(p) }
+// Write sends input to the remote shell. It is safe for concurrent use.
+func (s *Shell) Write(p []byte) (int, error) {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	return s.stdin.Write(p)
+}
 
 // Resize informs the server about a new terminal size.
-func (s *Shell) Resize(cols, rows int) error { return s.session.WindowChange(rows, cols) }
+func (s *Shell) Resize(cols, rows int) error {
+	s.smu.Lock()
+	s.cols, s.rows = cols, rows
+	s.smu.Unlock()
+	return s.session.WindowChange(rows, cols)
+}
+
+// Size returns the terminal size the server was told last.
+func (s *Shell) Size() (cols, rows int) {
+	s.smu.Lock()
+	defer s.smu.Unlock()
+	return s.cols, s.rows
+}
 
 // Done is closed when the remote shell exits.
 func (s *Shell) Done() <-chan struct{} { return s.done }

@@ -78,6 +78,53 @@ if [ -n "$sp" ]; then
 	fi
 fi
 
+# Only the program in the terminal's foreground is asked for: "@fg name"
+# and "@fgpid pid", "?" if it cannot be told, or nothing without a terminal. A shell that runs
+# a script or -c is "name script". sudo may run a shell on a terminal of its
+# own; then the foreground of that inner terminal counts.
+if [ "$GOSSH_MODE" = fg ]; then
+	printf '@pid %s\n' "$sp"
+	[ -n "$fg" ] || exit 0
+	if [ "$fg" != "$sp" ]; then
+		# pid, parent and terminal's foreground group of every process; the
+		# ps of busybox does not know the latter.
+		in=$(if [ -r /proc/self/stat ]; then
+			cat /proc/[0-9]*/stat 2>/dev/null | sed -n 's/^\([0-9]*\) (.*) [A-Za-z] \([0-9]*\) [0-9]* [0-9]* [-0-9]* \([-0-9]*\) .*/\1 \2 \3/p'
+		else
+			ps -A -o pid= -o ppid= -o tpgid= 2>/dev/null
+		fi | awk -v p="$fg" '
+			$3 + 0 > 0 {
+				tp[$1] = $3
+				if (!($2 in kid) || $1 + 0 > kid[$2] + 0) kid[$2] = $1
+			}
+			END {
+				for (i = 0; i < 64 && (p in kid); i++) p = kid[p]
+				print tp[p]
+			}')
+		[ -n "$in" ] && fg=$in
+	fi
+	c=$(cat "/proc/$fg/comm" 2>/dev/null)
+	[ -n "$c" ] || c=$(ps -o comm= -p "$fg" 2>/dev/null)
+	c=${c##*/}
+	c=${c#-}
+	case $c in
+	*sh)
+		if [ "$fg" != "$sp" ]; then
+			args=$(cat "/proc/$fg/cmdline" 2>/dev/null | tr '\0' ' ')
+			[ -n "$args" ] || args=$(ps -o args= -p "$fg" 2>/dev/null)
+			set -f
+			set -- $args
+			[ $# -gt 0 ] && shift
+			for a in "$@"; do
+				case $a in -c) c="$c script" && break ;; -*) ;; *) c="$c script" && break ;; esac
+			done
+		fi
+		;;
+	esac
+	printf '@fgpid %s\n@fg %s\n' "$fg" "${c:-?}"
+	exit 0
+fi
+
 # A root shell the login user started in the terminal ("sudo su", "sudo -i",
 # "su -"): from the foreground job go down to its newest descendant (sudo
 # may run the shell on a terminal of its own), then up towards the login

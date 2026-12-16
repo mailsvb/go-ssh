@@ -258,6 +258,25 @@ func gearIcon(gtx layout.Context, s int, c color.NRGBA) {
 	})
 }
 
+// plugIcon is a power plug with its cord: "connect something".
+func plugIcon(gtx layout.Context, s int, c color.NRGBA) {
+	f := float32(s)
+	strokePath(gtx, iconStroke(gtx), c, func(p *clip.Path) {
+		p.MoveTo(f32.Pt(f*0.35, f*0.08))
+		p.LineTo(f32.Pt(f*0.35, f*0.32))
+		p.MoveTo(f32.Pt(f*0.65, f*0.08))
+		p.LineTo(f32.Pt(f*0.65, f*0.32))
+		p.MoveTo(f32.Pt(f*0.2, f*0.32))
+		p.LineTo(f32.Pt(f*0.8, f*0.32))
+		p.LineTo(f32.Pt(f*0.8, f*0.48))
+		p.QuadTo(f32.Pt(f*0.8, f*0.7), f32.Pt(f*0.5, f*0.7))
+		p.QuadTo(f32.Pt(f*0.2, f*0.7), f32.Pt(f*0.2, f*0.48))
+		p.Close()
+		p.MoveTo(f32.Pt(f*0.5, f*0.7))
+		p.LineTo(f32.Pt(f*0.5, f*0.93))
+	})
+}
+
 // shieldIcon is a shield with a check mark: "security".
 func shieldIcon(gtx layout.Context, s int, c color.NRGBA) {
 	f := float32(s)

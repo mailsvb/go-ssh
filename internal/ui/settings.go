@@ -19,6 +19,7 @@ const (
 	settingsList settingsSection = iota // the buttons of the sections
 	settingsSecurity
 	settingsSync
+	settingsMCP
 )
 
 // settingsCard is the settings menu behind the gear, shown in place of the
@@ -28,7 +29,7 @@ type settingsCard struct {
 	section settingsSection
 
 	gear, close, back widget.Clickable
-	entries           [2]widget.Clickable // one per settingsEntries
+	entries           [3]widget.Clickable // one per settingsEntries
 }
 
 // settingsEntry is the button of a section in the list.
@@ -41,6 +42,7 @@ type settingsEntry struct {
 var settingsEntries = [...]settingsEntry{
 	{settingsSecurity, "Security", "Algorithms and app password", shieldIcon},
 	{settingsSync, "Sync", "Share between devices", refreshIcon},
+	{settingsMCP, "MCP server", "Let AI agents use open sessions", plugIcon},
 }
 
 // openSettings shows the settings card at section, with the stored values.
@@ -54,6 +56,8 @@ func (a *App) openSettings(section settingsSection) {
 		a.crypto.show(a.cfg.Crypto)
 	case settingsSync:
 		a.sync.form.show(a.cfg.Sync)
+	case settingsMCP:
+		a.mcp.form.show(a.cfg.MCP)
 	}
 	a.settings.open, a.settings.section = true, section
 	a.form.scroll.Position = layout.Position{}
@@ -90,6 +94,8 @@ func (a *App) handleSettings(gtx layout.Context) {
 		a.handleCryptoForm(gtx)
 	case settingsSync:
 		a.handleSyncForm(gtx)
+	case settingsMCP:
+		a.handleMCPForm(gtx)
 	}
 }
 
@@ -103,6 +109,8 @@ func (a *App) settingsContent(gtx layout.Context) layout.Dimensions {
 		title, content = "Security", a.cryptoContent
 	case settingsSync:
 		title, content = "Sync", a.syncContent
+	case settingsMCP:
+		title, content = "MCP server", a.mcpContent
 	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -135,6 +143,9 @@ func (a *App) settingsContent(gtx layout.Context) layout.Dimensions {
 func (a *App) settingsList(gtx layout.Context) layout.Dimensions {
 	children := []layout.FlexChild{vspace(8)}
 	for i, e := range settingsEntries {
+		if mobile && e.section == settingsMCP {
+			continue // the system stops apps in the background
+		}
 		children = append(children, vspace(8), layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return entryButton(gtx, a.th, &a.settings.entries[i], e)
 		}))

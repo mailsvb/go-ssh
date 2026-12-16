@@ -385,22 +385,7 @@ func (a *App) formContent(gtx layout.Context, complete bool) layout.Dimensions {
 		}),
 		vspace(14),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-						layout.Rigid(label(th, 14, colText, "Store connection").Layout),
-						layout.Rigid(label(th, 12, colMuted, "Saves login and pinned host key, encrypted").Layout),
-					)
-				}),
-				hspace(12),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					sw := material.Switch(th, &f.store, "Store connection")
-					sw.Color.Enabled = colAccent
-					sw.Color.Disabled = colMuted
-					sw.Color.Track = colSurface3
-					return withPointer(gtx, sw.Layout)
-				}),
-			)
+			return switchRow(gtx, th, &f.store, "Store connection", "Saves login and pinned host key, encrypted")
 		}),
 	)
 	children = append(children, vspace(18))

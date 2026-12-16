@@ -5,6 +5,7 @@ package remotefs
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	_ "embed"
 	"errors"
@@ -137,15 +138,51 @@ func Probe(ctx context.Context, ex Execer, h Hint, mode Mode, onDir func(Result)
 	return res, perr
 }
 
+// Program is what has the interactive shell's terminal.
+type Program struct {
+	// Name is the program in the foreground: the shell itself while it
+	// shows its prompt, "bash script" for a shell that runs a script, "?"
+	// for a program that cannot be told. It is "" if the server does not say.
+	Name string
+	PID  int // the foreground process
+	// ShellPID is the login shell, to be passed to the next call.
+	ShellPID int
+}
+
+// Foreground finds the program in the foreground of the interactive shell's
+// terminal. shellPID is the shell's process if known from an earlier call,
+// else 0.
+func Foreground(ctx context.Context, ex Execer, shellPID int) (Program, error) {
+	var out bytes.Buffer
+	if err := ex.Exec(ctx, Command, strings.NewReader(script(Hint{PID: shellPID}, "fg")), &out); err != nil {
+		return Program{}, err
+	}
+	var p Program
+	for line := range strings.Lines(out.String()) {
+		switch key, val, _ := strings.Cut(strings.TrimSpace(line), " "); key {
+		case "@pid":
+			p.ShellPID, _ = strconv.Atoi(val)
+		case "@fgpid":
+			p.PID, _ = strconv.Atoi(val)
+		case "@fg":
+			p.Name = val
+		}
+	}
+	return p, nil
+}
+
 // Script returns the probe script with the hint variables set.
 func Script(h Hint, mode Mode) string {
+	if mode == ModeCWD {
+		return script(h, "cwd")
+	}
+	return script(h, "list")
+}
+
+func script(h Hint, mode string) string {
 	max := h.Max
 	if max <= 0 {
 		max = MaxEntries
-	}
-	m := "list"
-	if mode == ModeCWD {
-		m = "cwd"
 	}
 	pid := ""
 	if h.PID > 0 {
@@ -153,7 +190,7 @@ func Script(h Hint, mode Mode) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "GOSSH_PID=%s\nGOSSH_HINT=%s\nGOSSH_MODE=%s\nGOSSH_MAX=%d\n",
-		ShellQuote(pid), ShellQuote(h.Dir), m, max)
+		ShellQuote(pid), ShellQuote(h.Dir), mode, max)
 	b.WriteString(probeScript)
 	return b.String()
 }

@@ -48,6 +48,9 @@ type App struct {
 	// settings is the settings menu; crypto is its security form.
 	settings settingsCard
 	crypto   cryptoForm
+	// conns are the open connections, for the MCP server.
+	conns conn.Registry
+	mcp   mcpState
 	// toast is the error on the connect screen.
 	toast errorToast
 
@@ -100,6 +103,7 @@ func Run(w *app.Window) error {
 		a.native.Event(ev)
 		switch e := ev.(type) {
 		case app.DestroyEvent:
+			a.runMCP(nil)
 			for _, tv := range a.sessions {
 				tv.close()
 			}
@@ -315,6 +319,7 @@ func (a *App) connect() {
 			cn := conn.New(client, conn.Login{User: user, Password: p.Password})
 			tv := newTerminalView(a, cn, label, loginInfo{host: host, port: port, user: user, password: p.Password, crypto: p.Crypto})
 			tv.tabText = tab
+			a.conns.Add(cn, conn.Meta{Name: a.connName(user, host, port, tab), User: user, Host: host, Port: port})
 			tv.os = knownOS // until the check that follows the shell start
 			a.sessions = append(a.sessions, tv)
 			a.activate(len(a.sessions) - 1)
@@ -329,6 +334,14 @@ func (a *App) connect() {
 			}
 		})
 	}()
+}
+
+// connName is the alias of a stored connection, or else fallback.
+func (a *App) connName(user, host string, port int, fallback string) string {
+	if c, ok := a.cfg.Find(user, host, port); ok && c.Alias != "" {
+		return c.Alias
+	}
+	return fallback
 }
 
 // current returns the shown session, or nil when the connect screen is shown.

@@ -354,3 +354,25 @@ func TestLinesText(t *testing.T) {
 		}
 	}
 }
+
+// A wide character that does not fit leaves a blank at the end of the row,
+// which is not part of the text.
+func TestSelectionSkipsWrapPadding(t *testing.T) {
+	for name, s := range map[string]*term.Snapshot{
+		"as written": screenOf(t, 6, 3, "abcde你好"),
+		"rewrapped": func() *term.Snapshot {
+			tm := term.New(io.Discard, 20, 3)
+			defer tm.Close()
+			tm.Write([]byte("abcde你好"))
+			tm.Resize(6, 3, 0)
+			var s term.Snapshot
+			tm.Snapshot(&s, 0)
+			return &s
+		}(),
+	} {
+		r, ok := wordRange(s, cellPos{1, 0})
+		if got := selectionText(s, r); !ok || got != "abcde你好" {
+			t.Errorf("%s: word %q %v", name, got, ok)
+		}
+	}
+}

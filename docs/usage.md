@@ -38,6 +38,12 @@ histories are moved from memory to a temporary file, so they cost little
 RAM. Full-screen programs such as `vim` or `less` (the alternate screen)
 have no scrollback of their own.
 
+When the window or the file panel changes the width of the terminal, the text
+on the screen and in the scrollback wraps anew: long lines go on in the next
+row when there is less room and are joined again when there is more. Output
+that a command laid out in columns for a wider screen looks broken up while
+the terminal is narrow. Full-screen programs redraw themselves instead.
+
 ## Keyboard
 
 | Keys | Sent to the shell |
@@ -81,7 +87,7 @@ Hold Ctrl (Ctrl or Cmd on macOS) while dragging or clicking to add more
 text to the selection. The menu opens again and copies all pieces, joined by
 line breaks, in the order you marked them. The selection stays on its text
 when you scroll, so the pieces can come from different parts of the history.
-Clicking elsewhere, typing or resizing the window clears it.
+Clicking elsewhere, typing or resizing the terminal clears it.
 
 ### Leaving out the prompt
 

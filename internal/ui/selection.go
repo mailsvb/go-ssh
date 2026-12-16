@@ -41,9 +41,14 @@ func blankCell(c term.Cell) bool {
 }
 
 // spaceAt reports whether the cell at x, y shows whitespace or nothing. The
-// second column of a wide character counts as that character.
+// second column of a wide character counts as that character, and the fill at
+// the end of a wrapped row as the character before it.
 func spaceAt(s *term.Snapshot, x, y int) bool {
 	c := s.At(x, y)
+	for c.Pad && x > 0 {
+		x--
+		c = s.At(x, y)
+	}
 	if c.Cont && x > 0 {
 		c = s.At(x-1, y)
 	}
@@ -324,6 +329,9 @@ func (b *rangeText) add(s *term.Snapshot, first int, r selRange) {
 		}
 		for x := x0; x <= x1; x++ {
 			c := s.At(x, y)
+			if c.Pad {
+				continue
+			}
 			if c.Cont {
 				if x == x0 && x > 0 && s.At(x-1, y).Wide {
 					// Range starts on the second column of a wide character.

@@ -31,7 +31,7 @@ func TestWriteSplitUTF8AndColors(t *testing.T) {
 func TestResizeAndAppCursor(t *testing.T) {
 	tm := New(io.Discard, 10, 3)
 	tm.Write([]byte("\x1b[?1h"))
-	tm.Resize(40, 12)
+	tm.Resize(40, 12, 0)
 	var snap Snapshot
 	tm.Snapshot(&snap, 0)
 	if snap.Cols != 40 || snap.Rows != 12 || len(snap.Cells) != 480 || !snap.AppCursor {
@@ -119,14 +119,17 @@ func TestOverwriteHalfOfWideChar(t *testing.T) {
 	}
 }
 
-func TestResizeCutsWideChar(t *testing.T) {
+func TestResizeWrapsWideChar(t *testing.T) {
 	tm := New(io.Discard, 6, 2)
 	tm.Write([]byte("abcd📖"))
-	tm.Resize(5, 2)
+	tm.Resize(5, 2, 0)
 	var s Snapshot
 	tm.Snapshot(&s, 0)
-	if c := s.At(4, 0); c.Wide || c.Char != ' ' {
-		t.Errorf("cut lead = %+v", c)
+	if c := s.At(4, 0); c.Wide || c.Char != ' ' || !c.Pad || !s.Wraps(0) {
+		t.Errorf("end of row 0 = %+v, wraps %v", c, s.Wraps(0))
+	}
+	if c := s.At(0, 1); !c.Wide || c.Char != '📖' {
+		t.Errorf("start of row 1 = %+v", c)
 	}
 }
 

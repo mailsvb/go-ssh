@@ -24,7 +24,7 @@ func (t *Terminal) WriteText(w io.Writer) error {
 	var line []vt10x.Glyph
 	for i, n := 0, t.hist.len(); i < n; i++ {
 		line = t.hist.line(i, line)
-		tw.line(line)
+		tw.line(line, t.hist.meta[i]&metaCont != 0)
 	}
 	cols, rows := t.vt.Size()
 	row := make([]vt10x.Glyph, cols)
@@ -41,7 +41,8 @@ func (t *Terminal) WriteText(w io.Writer) error {
 		}
 	}
 	for y := 0; y <= last; y++ {
-		tw.line(screenRow(y))
+		r := screenRow(y)
+		tw.line(r, r[cols-1].Wrapped())
 	}
 	tw.end()
 	if tw.err != nil {
@@ -57,12 +58,13 @@ type textWriter struct {
 	err     error
 }
 
-func (tw *textWriter) line(row []vt10x.Glyph) {
+// line adds a row or a whole line; more is set when the next one goes on
+// with the same line.
+func (tw *textWriter) line(row []vt10x.Glyph, more bool) {
 	tw.pending.WriteString(glyphText(row))
-	if len(row) > 0 && row[len(row)-1].Wrapped() {
-		return
+	if !more {
+		tw.flush()
 	}
-	tw.flush()
 }
 
 func (tw *textWriter) end() {
@@ -85,11 +87,12 @@ func (tw *textWriter) flush() {
 }
 
 // glyphText renders a row as text: the second column of a wide character
-// is skipped, empty cells become spaces.
+// is skipped, as is the fill before one that did not fit; empty cells become
+// spaces.
 func glyphText(row []vt10x.Glyph) string {
 	var sb strings.Builder
 	for _, g := range row {
-		if g.WideCont() {
+		if g.WideCont() || g.WrapPad() {
 			continue
 		}
 		if g.Char == 0 {

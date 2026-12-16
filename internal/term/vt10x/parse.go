@@ -29,7 +29,7 @@ func (t *State) parse(c rune) {
 		// into the last column when autowrap is off.
 		if t.mode&ModeWrap != 0 && t.cols > 1 {
 			t.setChar(' ', &t.cur.Attr, t.cur.X, t.cur.Y)
-			t.lines[t.cur.Y][t.cur.X].Mode |= attrWrap
+			t.lines[t.cur.Y][t.cur.X].Mode |= attrWrap | attrWrapPad
 			t.newline(true)
 		} else {
 			w = 1

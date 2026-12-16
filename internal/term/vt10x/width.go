@@ -19,6 +19,11 @@ const (
 // attributes, so a cell written or cleared later loses it.
 const attrPromptEnd = 1 << 10
 
+// attrWrapPad marks the blanks at the end of a wrapped row that ends early:
+// where a two-column character did not fit, or where a resize kept a break.
+// They are not part of the text.
+const attrWrapPad = 1 << 11
+
 // maxComb limits how many zero-width runes one cell keeps.
 const maxComb = 32
 
@@ -81,8 +86,9 @@ func blankCell(g *Glyph) {
 
 // fixWide blanks halves of two-column characters on row y whose other half
 // was overwritten, cleared or moved away.
-func (t *State) fixWide(y int) {
-	row := t.lines[y]
+func (t *State) fixWide(y int) { fixWideRow(t.lines[y]) }
+
+func fixWideRow(row line) {
 	for x := range row {
 		g := &row[x]
 		switch {
@@ -119,3 +125,10 @@ func (t *State) combine(c rune) {
 // Wrapped reports whether g is the last cell of a row whose text went on in
 // the next row because the line was longer than the screen.
 func (g Glyph) Wrapped() bool { return g.Mode&attrWrap != 0 }
+
+// WrapPad reports whether g only fills the end of a wrapped row that ends
+// early, for example where a two-column character did not fit.
+func (g Glyph) WrapPad() bool { return g.Mode&attrWrapPad != 0 }
+
+// ClearWrap removes the marks Wrapped and WrapPad report.
+func (g *Glyph) ClearWrap() { g.Mode &^= attrWrap | attrWrapPad }

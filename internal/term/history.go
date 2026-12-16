@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"sort"
 	"unicode/utf8"
 
 	"go-ssh/internal/term/vt10x"
@@ -20,10 +21,28 @@ const (
 	// cacheBytes of encoded blocks stay cached.
 	blockLines        = 256
 	defaultCacheBytes = 1 << 20
+
+	// Longer lines are stored in pieces of at most maxLineCells cells, so
+	// that showing a part of one does not decode all of it.
+	maxLineCells = 8192
 )
 
+// lineMeta describes a stored line: its number of cells, not counting
+// trailing blanks, and two flags.
+type lineMeta uint16
+
+const (
+	metaWide  lineMeta = 1 << 15 // has two-column characters
+	metaCont  lineMeta = 1 << 14 // goes on in the next line, or on the screen
+	metaCells          = metaCont - 1
+)
+
+func (m lineMeta) cells() int { return int(m & metaCells) }
+
 // history stores every line that left the top of the main screen, oldest
-// first. It is not safe for concurrent use.
+// first. Lines are stored whole, not in the rows they were wrapped over;
+// which rows they take is worked out for the current width, so a resize
+// leaves the stored lines alone. It is not safe for concurrent use.
 type history struct {
 	spillHigh, spillLow, cacheBytes int
 
@@ -44,6 +63,25 @@ type history struct {
 	tick      uint64
 
 	scratch []byte
+	cells   []vt10x.Glyph // scratch for append
+
+	// The newest line is still growing: the next row appended belongs to it.
+	// growPad is set when its last row ended before a two-column character.
+	grow, growPad bool
+
+	// Rows at cols columns. meta has an entry per line, blockRow the first
+	// row of each block of blockLines lines.
+	cols     int
+	meta     []lineMeta
+	rowCount int
+	blockRow []int
+
+	// First rows of the lines in block idxBlock (-1 for none).
+	idxBlock int
+	idxRow   []int
+	// The line decoded last (-1 for none), see content.
+	curLine int
+	cur     []vt10x.Glyph
 }
 
 type histBlock struct {
@@ -58,19 +96,69 @@ func newHistory() *history {
 		spillLow:   defaultSpillLow,
 		cacheBytes: defaultCacheBytes,
 		cache:      make(map[int]*histBlock),
+		idxBlock:   -1,
+		curLine:    -1,
 	}
 }
 
 // len returns the number of stored lines.
 func (h *history) len() int { return h.fileLines + len(h.hot) }
 
-// append stores a copy of line.
-func (h *history) append(line []vt10x.Glyph) {
-	h.scratch = encodeLine(h.scratch[:0], line)
-	b := make([]byte, len(h.scratch))
-	copy(b, h.scratch)
-	h.hot = append(h.hot, b)
-	h.hotBytes += len(b)
+// append stores a copy of a row that left the screen, which must have the
+// current width. If the row before it was wrapped, it goes on with that line.
+func (h *history) append(row []vt10x.Glyph) {
+	cont, pad := false, 0
+	if n := len(row); n > 0 && row[n-1].Wrapped() {
+		cont = true
+		for pad < n && row[n-1-pad].WrapPad() {
+			pad++
+		}
+		row = row[:n-pad]
+	}
+	h.cells = append(h.cells[:0], row...)
+	row = h.cells
+	var meta lineMeta
+	for i := range row {
+		row[i].ClearWrap()
+		if row[i].Wide() {
+			meta |= metaWide
+		}
+	}
+	n := len(row)
+	if cont {
+		meta |= metaCont
+		h.scratch = encodeCells(h.scratch[:0], row)
+	} else {
+		n = vt10x.ContentLen(row)
+		h.scratch = encodeLine(h.scratch[:0], row)
+	}
+
+	last := len(h.meta) - 1
+	// A row that ended early for a two-column character is only full if such
+	// a character follows.
+	grow := h.grow && (!h.growPad || (len(row) > 0 && row[0].Wide()))
+	if grow && h.meta[last].cells()+len(row) <= maxLineCells {
+		// Even a blank rest keeps its row.
+		n = h.meta[last].cells() + max(n, 1)
+		h.meta[last] = lineMeta(n) | (h.meta[last] & metaWide) | meta
+		h.hot[len(h.hot)-1] = append(h.hot[len(h.hot)-1], h.scratch...)
+		h.rowCount++
+	} else {
+		n = min(n, int(metaCells))
+		last++
+		if last%blockLines == 0 {
+			h.blockRow = append(h.blockRow, h.rowCount)
+		}
+		h.meta = append(h.meta, lineMeta(n)|meta)
+		h.hot = append(h.hot, append([]byte(nil), h.scratch...))
+		h.rowCount += countRows(row[:n], h.cols)
+	}
+	// A row that ended even earlier is not how this line would be wrapped:
+	// what follows is stored as a line of its own.
+	h.grow, h.growPad = cont && pad <= 1, pad == 1
+	h.forget(last)
+
+	h.hotBytes += len(h.scratch)
 	if h.hotBytes > h.spillHigh && !h.noFile {
 		if err := h.spill(); err != nil {
 			h.noFile = true
@@ -78,8 +166,183 @@ func (h *history) append(line []vt10x.Glyph) {
 	}
 }
 
+// cut ends the newest line: the rows that followed it are gone.
+func (h *history) cut() {
+	if n := len(h.meta); n > 0 {
+		h.meta[n-1] &^= metaCont
+	}
+	h.grow = false
+}
+
+// pop removes the newest line and returns it. cont reports whether the line
+// before it goes on in it. ok is false when there is no line in memory.
+func (h *history) pop() (line []vt10x.Glyph, cont, ok bool) {
+	if len(h.hot) == 0 {
+		return nil, false, false
+	}
+	last := len(h.meta) - 1
+	line = append(line, h.content(last)...)
+	h.rowCount -= h.lineRows(last)
+	h.hotBytes -= len(h.hot[len(h.hot)-1])
+	h.hot[len(h.hot)-1] = nil
+	h.hot = h.hot[:len(h.hot)-1]
+	h.meta = h.meta[:last]
+	if last%blockLines == 0 {
+		h.blockRow = h.blockRow[:len(h.blockRow)-1]
+	}
+	h.forget(last)
+	// What comes next starts a new row, but the line before may have ended
+	// in the middle of one.
+	h.grow = false
+	return line, last > 0 && h.meta[last-1]&metaCont != 0, true
+}
+
+// forget drops what is cached about line i, the newest one.
+func (h *history) forget(i int) {
+	if h.idxBlock == i/blockLines {
+		h.idxBlock = -1
+	}
+	if h.curLine == i {
+		h.curLine = -1
+	}
+}
+
+// countRows returns how many rows a line takes at cols columns.
+func countRows(line []vt10x.Glyph, cols int) int {
+	if cols <= 0 {
+		return 1
+	}
+	count := 1
+	for end := vt10x.RowEnd(line, 0, cols); end < len(line); count++ {
+		end = vt10x.RowEnd(line, end, cols)
+	}
+	return count
+}
+
+// setWidth wraps the lines at cols columns from now on.
+func (h *history) setWidth(cols int) {
+	if cols == h.cols {
+		return
+	}
+	h.cols = cols
+	h.rowCount = 0
+	h.idxBlock = -1
+	for i := range h.meta {
+		if i%blockLines == 0 {
+			h.blockRow[i/blockLines] = h.rowCount
+		}
+		h.rowCount += h.lineRows(i)
+	}
+}
+
+// lineRows returns how many rows line i takes.
+func (h *history) lineRows(i int) int {
+	m := h.meta[i]
+	n := m.cells()
+	switch {
+	case h.cols <= 0 || n <= h.cols:
+		return 1
+	case m&metaWide == 0 || h.cols == 1:
+		return (n + h.cols - 1) / h.cols
+	}
+	// Rows have h.cols cells, or one less before a two-column character. Only
+	// look at the line if that makes a difference.
+	if lo, hi := (n+h.cols-1)/h.cols, (n+h.cols-2)/(h.cols-1); lo == hi {
+		return lo
+	}
+	return countRows(h.content(i)[:n], h.cols)
+}
+
+// content returns line i, with at least as many cells as its meta entry
+// says. The slice is valid until the next call.
+func (h *history) content(i int) []vt10x.Glyph {
+	if h.curLine != i {
+		h.cur = h.line(i, h.cur)
+		for len(h.cur) < h.meta[i].cells() {
+			h.cur = append(h.cur, vt10x.Glyph{Char: ' ', FG: vt10x.DefaultFG, BG: vt10x.DefaultBG})
+		}
+		h.curLine = i
+	}
+	return h.cur
+}
+
+// rows returns how many rows the lines take at the current width.
+func (h *history) rows() int { return h.rowCount }
+
+// index loads the first rows of the lines in block b.
+func (h *history) index(b int) {
+	if h.idxBlock == b {
+		return
+	}
+	h.idxRow = h.idxRow[:0]
+	r := h.blockRow[b]
+	for i := b * blockLines; i < min((b+1)*blockLines, len(h.meta)); i++ {
+		h.idxRow = append(h.idxRow, r)
+		r += h.lineRows(i)
+	}
+	h.idxBlock = b
+}
+
+// at returns the line that row v shows and the cells [start, end) of it;
+// more is set when the line takes further rows. v must exist.
+func (h *history) at(v int) (line, start, end int, more bool) {
+	b := sort.SearchInts(h.blockRow, v+1) - 1
+	h.index(b)
+	k := sort.SearchInts(h.idxRow, v+1) - 1
+	line = b*blockLines + k
+	n := h.meta[line].cells()
+	if h.cols <= 0 || n <= h.cols {
+		return line, 0, n, false
+	}
+	sub := v - h.idxRow[k]
+	if h.meta[line]&metaWide == 0 {
+		start = sub * h.cols
+		return line, start, min(start+h.cols, n), start+h.cols < n
+	}
+	cells := h.content(line)[:n]
+	end = vt10x.RowEnd(cells, 0, h.cols)
+	for ; sub > 0; sub-- {
+		start, end = end, vt10x.RowEnd(cells, end, h.cols)
+	}
+	return line, start, end, end < n
+}
+
+// row returns the cells of row v, without the blanks that fill it up, and
+// whether its text goes on in the next row. The slice is valid until the
+// next call.
+func (h *history) row(v int) (cells []vt10x.Glyph, wrapped bool) {
+	line, start, end, more := h.at(v)
+	cells = h.content(line)
+	if more {
+		return cells[start:end], true
+	}
+	// Trailing blanks can have colors; they are shown as far as they fit.
+	end = len(cells)
+	if h.cols > 0 {
+		end = min(end, start+h.cols)
+	}
+	return cells[start:end], h.meta[line]&metaCont != 0
+}
+
+// rowOf returns the row that shows cell off of a line, or rows() if the
+// line no longer exists.
+func (h *history) rowOf(line, off int) int {
+	if line >= len(h.meta) {
+		return h.rowCount
+	}
+	h.index(line / blockLines)
+	row := h.idxRow[line%blockLines]
+	for {
+		_, _, end, more := h.at(row)
+		if off < end || !more {
+			return row
+		}
+		row++
+	}
+}
+
 // spill moves the oldest in-memory lines to the file until at most
-// spillLow bytes remain in memory.
+// spillLow bytes remain in memory. The newest line stays, as it may grow.
 func (h *history) spill() error {
 	if h.file == nil {
 		f, err := os.CreateTemp("", "go-ssh-history-*")
@@ -98,7 +361,7 @@ func (h *history) spill() error {
 	var lenBuf [binary.MaxVarintLen64]byte
 	off := h.fileEnd
 	blockOff := h.blockOff
-	for n < len(h.hot) && size > h.spillLow {
+	for n < len(h.hot)-1 && size > h.spillLow {
 		if (h.fileLines+n)%blockLines == 0 {
 			blockOff = append(blockOff, off)
 		}
@@ -215,6 +478,8 @@ func (h *history) close() {
 	h.fileLines, h.fileEnd, h.blockOff = 0, 0, nil
 	clear(h.cache)
 	h.cacheUsed = 0
+	h.meta, h.blockRow, h.rowCount = nil, nil, 0
+	h.idxBlock, h.curLine, h.grow = -1, -1, false
 }
 
 // Line encoding: runs of cells with equal attributes, each
@@ -234,7 +499,12 @@ func encodeLine(dst []byte, line []vt10x.Glyph) []byte {
 		}
 		end--
 	}
-	line = line[:end]
+	return encodeCells(dst, line[:end])
+}
+
+// encodeCells encodes all cells of line. Encoded parts of a line can be
+// joined by joining their bytes.
+func encodeCells(dst []byte, line []vt10x.Glyph) []byte {
 	for i := 0; i < len(line); {
 		g := line[i]
 		dst = binary.AppendUvarint(dst, uint64(uint16(g.Mode)))

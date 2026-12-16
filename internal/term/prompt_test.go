@@ -2,6 +2,7 @@ package term
 
 import (
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -97,10 +98,9 @@ func TestSnapshotWraps(t *testing.T) {
 		t.Errorf("history: row 0 %q wraps %v, row 1 wraps %v", s.At(0, 0).Char, s.Wraps(0), s.Wraps(1))
 	}
 
-	// At another width the saved rows no longer end at the screen edge.
-	tm.Resize(6, 3)
-	tm.Snapshot(&s, 2)
-	if s.At(0, 0).Char != 'a' || s.Wraps(0) {
-		t.Errorf("after resize: row 0 %q wraps %v", s.At(0, 0).Char, s.Wraps(0))
+	// At another width the line wraps elsewhere.
+	tm.Resize(6, 3, 0)
+	if got := strings.Join(allRows(tm), "|"); got != "abcdef+|gh|xy||" {
+		t.Errorf("after resize: %q", got)
 	}
 }

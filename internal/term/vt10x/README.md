@@ -11,3 +11,6 @@ Local changes:
 - Shell prompts (`width.go`, `str.go`): OSC 133;B flags the last cell of the
   prompt (`Glyph.PromptEnd`), so a selection can start after it. The other
   OSC 133 markers are ignored.
+- Resizing (`reflow.go`): the main screen's text is wrapped anew instead of
+  cut, and lines can be taken back from the scrollback (`WithScrollBack`).
+  Upstream also set no tab stops beyond the original width.

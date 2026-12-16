@@ -61,6 +61,8 @@ type TerminalInfo struct {
 	w          io.Writer
 	cols, rows int
 	scrollOut  func(line []Glyph)
+	scrollBack func() (line []Glyph, cont, ok bool)
+	scrollCut  func()
 }
 
 func WithWriter(w io.Writer) TerminalOption {
@@ -79,10 +81,24 @@ func WithSize(cols, rows int) TerminalOption {
 // WithScrollOut sets a function that receives each line of the main screen
 // that leaves the top of the screen: scrolled away, dropped by a resize or
 // cleared with ED 2. It is called with the state locked; the slice is only
-// valid during the call. Lines of the alternate screen are never passed.
+// valid during the call. Lines of the alternate screen are never passed. If
+// the last cell is Wrapped, the next line passed goes on with the same text.
 func WithScrollOut(f func(line []Glyph)) TerminalOption {
 	return func(info *TerminalInfo) {
 		info.scrollOut = f
+	}
+}
+
+// WithScrollBack lets a resize take lines back that were passed to the
+// function set with WithScrollOut.
+//
+// pull removes and returns the newest line, with all rows it was wrapped
+// over; the terminal keeps the slice. cont reports whether the line before it
+// goes on in the returned one. cut is called when the line passed last will
+// not go on after all, because the row that followed it was cleared.
+func WithScrollBack(pull func() (line []Glyph, cont, ok bool), cut func()) TerminalOption {
+	return func(info *TerminalInfo) {
+		info.scrollBack, info.scrollCut = pull, cut
 	}
 }
 

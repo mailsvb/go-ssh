@@ -15,6 +15,7 @@ type terminal struct {
 func newTerminal(info TerminalInfo) *terminal {
 	t := &terminal{newState(info.w)}
 	t.init(info.cols, info.rows)
+	t.scrollBack, t.scrollCut = info.scrollBack, info.scrollCut
 	t.scrollOut = info.scrollOut // set after init: the first reset saves nothing
 	return t
 }
@@ -103,5 +104,5 @@ func fullRuneBuffered(br *bufio.Reader) bool {
 func (t *terminal) Resize(cols, rows int) {
 	t.lock()
 	defer t.unlock()
-	_ = t.resize(cols, rows)
+	t.resize(cols, rows)
 }

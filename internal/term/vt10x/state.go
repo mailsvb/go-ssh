@@ -104,6 +104,11 @@ type State struct {
 	title         string
 	colorOverride map[Color]Color
 	scrollOut     func(line []Glyph)
+	scrollBack    func() (line []Glyph, cont, ok bool)
+	scrollCut     func()
+	// topCont is set while the main screen's first row goes on with the line
+	// passed to scrollOut last.
+	topCont bool
 }
 
 func newState(w io.Writer) *State {
@@ -311,77 +316,47 @@ func (t *State) reset() {
 	t.moveTo(0, 0)
 }
 
-// TODO: definitely can improve allocs
-func (t *State) resize(cols, rows int) bool {
-	if cols == t.cols && rows == t.rows {
-		return false
+// resize changes the size of both screens. The main screen's text is wrapped
+// again for the new width; the alternate screen is cut or extended, as the
+// program using it redraws it.
+func (t *State) resize(cols, rows int) {
+	if (cols == t.cols && rows == t.rows) || cols < 1 || rows < 1 {
+		return
 	}
-	if cols < 1 || rows < 1 {
-		return false
-	}
-	slide := t.cur.Y - rows + 1
-	if slide > 0 {
-		main := t.lines
-		if t.mode&ModeAltScreen != 0 {
-			main = t.altLines
-		}
-		for _, l := range main[:slide] {
-			t.saveLine(l)
-		}
-		copy(t.lines, t.lines[slide:slide+rows])
-		copy(t.altLines, t.altLines[slide:slide+rows])
+	if t.mode&ModeAltScreen != 0 {
+		slide := max(t.cur.Y-rows+1, 0)
+		t.lines = cropRows(t.lines, slide, cols, rows)
+		// The main screen's cursor was saved when the program started.
+		var none Cursor
+		t.altLines = t.reflow(t.altLines, cols, rows, &t.curSaved, &none, false)
+	} else {
+		t.altLines = cropRows(t.altLines, 0, cols, rows)
+		t.lines = t.reflow(t.lines, cols, rows, &t.cur, &t.curSaved, cols > t.cols)
 	}
 
-	lines, altLines, tabs := t.lines, t.altLines, t.tabs
-	t.lines = make([]line, rows)
-	t.altLines = make([]line, rows)
-	t.dirty = make([]bool, rows)
+	tabs, oldCols := t.tabs, t.cols
 	t.tabs = make([]bool, cols)
-
-	minrows := min(rows, t.rows)
-	mincols := min(cols, t.cols)
-	t.changed |= ChangedScreen
-	for i := 0; i < rows; i++ {
-		t.dirty[i] = true
-		t.lines[i] = make(line, cols)
-		t.altLines[i] = make(line, cols)
-	}
-	for i := 0; i < minrows; i++ {
-		copy(t.lines[i], lines[i])
-		copy(t.altLines[i], altLines[i])
-	}
 	copy(t.tabs, tabs)
-	if cols > t.cols {
-		i := t.cols - 1
+	if cols > oldCols {
+		i := oldCols - 1
 		for i > 0 && !tabs[i] {
 			i--
 		}
-		for i += tabspaces; i < len(tabs); i += tabspaces {
-			tabs[i] = true
+		for i = max(i, 0) + tabspaces; i < cols; i += tabspaces {
+			if i >= oldCols {
+				t.tabs[i] = true
+			}
 		}
 	}
 
 	t.cols = cols
 	t.rows = rows
+	t.dirty = make([]bool, rows)
+	t.dirtyAll()
 	t.setScroll(0, rows-1)
-	t.moveTo(t.cur.X, t.cur.Y)
-	for i := 0; i < 2; i++ {
-		if mincols < cols && minrows > 0 {
-			t.clear(mincols, 0, cols-1, minrows-1)
-		}
-		if cols > 0 && minrows < rows {
-			t.clear(0, minrows, cols-1, rows-1)
-		}
-		t.swapScreen()
+	if t.mode&ModeAltScreen != 0 {
+		t.moveTo(t.cur.X, t.cur.Y)
 	}
-	// Narrowing can cut a two-column character at the new right edge.
-	for i := 0; i < 2; i++ {
-		for y := range t.lines {
-			t.fixWide(y)
-		}
-		t.swapScreen()
-	}
-	return slide > 0
 }
 
 func (t *State) clear(x0, y0, x1, y1 int) {
@@ -396,6 +371,9 @@ func (t *State) clear(x0, y0, x1, y1 int) {
 	y0 = clamp(y0, 0, t.rows-1)
 	y1 = clamp(y1, 0, t.rows-1)
 	t.changed |= ChangedScreen
+	if x0 == 0 && y0 == 0 && t.mode&ModeAltScreen == 0 {
+		t.breakTop()
+	}
 	for y := y0; y <= y1; y++ {
 		t.dirty[y] = true
 		for x := x0; x <= x1; x++ {
@@ -491,6 +469,9 @@ func between(val, min, max int) bool {
 
 func (t *State) scrollDown(orig, n int) {
 	n = clamp(n, 0, t.bottom-orig+1)
+	if orig == 0 && n > 0 && t.mode&ModeAltScreen == 0 {
+		t.breakTop()
+	}
 	t.clear(0, t.bottom-n+1, t.cols-1, t.bottom)
 	t.changed |= ChangedScreen
 	for i := t.bottom; i >= orig+n; i-- {
@@ -504,10 +485,19 @@ func (t *State) scrollDown(orig, n int) {
 
 func (t *State) scrollUp(orig, n int) {
 	n = clamp(n, 0, t.bottom-orig+1)
+	if n == 0 {
+		return
+	}
 	if orig == 0 && t.mode&ModeAltScreen == 0 {
 		for _, l := range t.lines[:n] {
 			t.saveLine(l)
 		}
+		// Clearing the rows that left does not end the line.
+		cont := t.topCont
+		t.topCont = false
+		t.deleteRows(orig, n)
+		t.topCont = cont
+		return
 	}
 	t.deleteRows(orig, n)
 }
@@ -531,6 +521,7 @@ func (t *State) deleteRows(orig, n int) {
 func (t *State) saveLine(l line) {
 	if t.scrollOut != nil {
 		t.scrollOut(l)
+		t.topCont = l[len(l)-1].Wrapped()
 	}
 }
 
@@ -542,15 +533,12 @@ func (t *State) saveScreen() {
 	}
 	last := -1
 	for y, l := range t.lines {
-		for _, g := range l {
-			if (g.Char != ' ' && g.Char != 0) || g.Comb != "" || g.BG != DefaultBG {
-				last = y
-				break
-			}
+		if rowUsed(l) {
+			last = y
 		}
 	}
 	for _, l := range t.lines[:last+1] {
-		t.scrollOut(l)
+		t.saveLine(l)
 	}
 }
 

@@ -276,7 +276,7 @@ func (tv *terminalView) layout(gtx layout.Context, th *material.Theme) layout.Di
 		tv.requestFocus(gtx)
 	}
 	// The side panel (or its rail) takes the right edge; the terminal gets
-	// the rest and reflows like on a window resize.
+	// the rest and wraps its text anew, like on a window resize.
 	sideW := tv.files.width(gtx, size.X)
 	termSize := image.Pt(size.X-sideW, size.Y)
 	if tv.files.full != tv.panelFull {
@@ -329,7 +329,8 @@ func (tv *terminalView) layout(gtx layout.Context, th *material.Theme) layout.Di
 	if !covered && (cols != tv.cols || rows != tv.rows) {
 		tv.cols, tv.rows = cols, rows
 		tv.clearSelection()
-		tv.term.Resize(cols, rows)
+		// The text wraps anew; a view into the history stays at its text.
+		tv.scroll, tv.lastHist = tv.term.Resize(cols, rows, tv.scroll)
 		if tv.shell != nil {
 			tv.shell.Resize(cols, rows)
 		}

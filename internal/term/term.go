@@ -31,6 +31,10 @@ type Cell struct {
 	// Wide marks a character that takes this cell and the next one; Cont
 	// marks that next cell, which has nothing of its own to draw.
 	Wide, Cont bool
+	// Pad marks a blank that only fills the end of a wrapped row that ends
+	// early, for example where a two-column character did not fit. It is not
+	// part of the text.
+	Pad bool
 	// PromptEnd marks the last cell of a shell prompt, as reported by the
 	// shell (OSC 133;B): the command line starts after it.
 	PromptEnd bool
@@ -84,12 +88,21 @@ type Terminal struct {
 	pending []byte
 	osc7    osc7Scanner
 	hist    *history
-	histBuf []vt10x.Glyph
+	anchor  viewAnchor
 	Palette *Palette
 
 	// OnCWD, if set before the first Write, receives directories the host
 	// reports with OSC 7. It is called on the writing goroutine.
 	OnCWD func(dir string)
+}
+
+// viewAnchor is the text a scrolled view was at before a resize: cell off of
+// a history line, shown in the given row since. It is kept over a series of
+// resizes; taking the start of the top row each time would let the view creep
+// towards the start of a wrapped line.
+type viewAnchor struct {
+	set            bool
+	line, off, row int
 }
 
 // New creates an emulator of the given size. Responses the emulator
@@ -98,15 +111,18 @@ func New(w io.Writer, cols, rows int) *Terminal {
 	t := &Terminal{hist: newHistory(), Palette: DefaultPalette()}
 	// Called with t.mu held: the emulator only changes in Write and Resize.
 	save := func(line []vt10x.Glyph) { t.hist.append(line) }
-	t.vt = vt10x.New(vt10x.WithWriter(w), vt10x.WithSize(cols, rows), vt10x.WithScrollOut(save))
+	t.hist.setWidth(cols)
+	t.vt = vt10x.New(vt10x.WithWriter(w), vt10x.WithSize(cols, rows),
+		vt10x.WithScrollOut(save), vt10x.WithScrollBack(t.hist.pop, t.hist.cut))
 	return t
 }
 
-// HistoryLines returns how many lines have scrolled off the screen.
+// HistoryLines returns how many lines have scrolled off the screen, as
+// wrapped at the current width.
 func (t *Terminal) HistoryLines() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.hist.len()
+	return t.hist.rows()
 }
 
 // Close releases the history and its file.
@@ -151,14 +167,33 @@ func completePrefix(buf []byte) int {
 	return n
 }
 
-// Resize changes the emulator size.
-func (t *Terminal) Resize(cols, rows int) {
-	if cols < 1 || rows < 1 {
-		return
-	}
+// Resize changes the emulator size and wraps the text, including the
+// history, for the new width. A line gets another number by that (see
+// Snapshot.Top). For a view that is scrolled up by scroll lines, Resize
+// returns the amount that keeps the same text at its top, together with the
+// new number of history lines.
+func (t *Terminal) Resize(cols, rows, scroll int) (newScroll, historyLines int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if cols < 1 || rows < 1 {
+		return scroll, t.hist.rows()
+	}
+	scroll = min(max(scroll, 0), t.hist.rows())
+	a := &t.anchor
+	if top := t.hist.rows() - scroll; scroll == 0 {
+		a.set = false
+	} else if !a.set || a.row != top {
+		a.set = true
+		a.line, a.off, _, _ = t.hist.at(top)
+	}
+	t.hist.setWidth(cols) // first: the resize moves lines in and out
 	t.vt.Resize(cols, rows)
+	historyLines = t.hist.rows()
+	if a.set {
+		a.row = t.hist.rowOf(a.line, a.off)
+		newScroll = historyLines - a.row
+	}
+	return newScroll, historyLines
 }
 
 // Size returns the current size.
@@ -180,7 +215,7 @@ func (t *Terminal) Snapshot(s *Snapshot, scroll int) {
 	cols, rows := t.vt.Size()
 	mode := t.vt.Mode()
 	s.AltScreen = mode&vt10x.ModeAltScreen != 0
-	s.HistoryLines = t.hist.len()
+	s.HistoryLines = t.hist.rows()
 	if s.AltScreen {
 		scroll = 0
 	}
@@ -208,7 +243,7 @@ func (t *Terminal) Lines(s *Snapshot, first, n int) {
 
 	_, rows := t.vt.Size()
 	first = max(first, 0)
-	t.fill(s, first, max(min(n, t.hist.len()+rows-first), 0))
+	t.fill(s, first, max(min(n, t.hist.rows()+rows-first), 0))
 }
 
 // fill sets the size and the cells of s to the rows lines from the absolute
@@ -225,28 +260,26 @@ func (t *Terminal) fill(s *Snapshot, first, rows int) {
 	}
 	s.Wrapped = s.Wrapped[:rows]
 	globalReverse := t.vt.Mode()&vt10x.ModeReverse != 0
-	hist := t.hist.len()
+	hist := t.hist.rows()
 
 	blank := vt10x.Glyph{Char: ' ', FG: vt10x.DefaultFG, BG: vt10x.DefaultBG}
 	for y := 0; y < rows; y++ {
 		row := s.Cells[y*cols : (y+1)*cols]
 		if first+y < hist {
-			t.histBuf = t.hist.line(first+y, t.histBuf)
-			line := t.histBuf
+			line, wrapped := t.hist.row(first + y)
 			for x := range row {
 				g := blank
 				if x < len(line) {
 					g = line[x]
 				}
-				// A two-column character cut by a narrower screen.
+				// A screen too narrow for a two-column character.
 				if x == cols-1 && g.Wide() {
 					g = blank
 				}
 				row[x] = t.cell(g, globalReverse)
+				row[x].Pad = wrapped && x >= len(line)
 			}
-			// A line saved at another width does not end at the screen's
-			// edge, so it is not joined with the next one.
-			s.Wrapped[y] = len(line) == cols && line[cols-1].Wrapped()
+			s.Wrapped[y] = wrapped
 			continue
 		}
 		sy := first + y - hist // row on the screen
@@ -272,6 +305,6 @@ func (t *Terminal) cell(g vt10x.Glyph, globalReverse bool) Cell {
 	return Cell{
 		Char: ch, Comb: g.Comb, FG: fg, BG: bg,
 		Bold: bold, Italic: g.Mode&attrItalic != 0, Underline: g.Mode&attrUnderline != 0,
-		Wide: g.Wide(), Cont: g.WideCont(), PromptEnd: g.PromptEnd(),
+		Wide: g.Wide(), Cont: g.WideCont(), PromptEnd: g.PromptEnd(), Pad: g.WrapPad(),
 	}
 }

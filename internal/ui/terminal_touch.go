@@ -137,11 +137,11 @@ func (tv *terminalView) checkLongPress(gtx layout.Context) {
 	tv.selectRowAt(gtx, tv.touchStart)
 }
 
-// selectRowAt selects the text of the row at p, as a double-click does.
+// selectRowAt selects the text of the row at p, without the blanks around it.
 func (tv *terminalView) selectRowAt(gtx layout.Context, p f32.Point) {
 	c := tv.cellAt(gtx, p)
 	tv.clearSelection()
-	if r, ok := rowTextRange(&tv.snap, c.Y, false); ok {
+	if r, ok := rowTextRange(&tv.snap, c.Y); ok {
 		tv.sel.add(r, selectionText(&tv.snap, r))
 		tv.menuAt = p
 	}

@@ -111,6 +111,10 @@ func (t *State) handleSTR() {
 		// } else {
 		// 	// TODO: redraw
 		// }
+		case 133: // shell integration: prompt (A), command (B), output (C), done (D)
+			if s.argString(1, "") == "B" {
+				t.markPromptEnd()
+			}
 		case 4: // color set
 			if len(s.args) < 3 {
 				break

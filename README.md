@@ -47,8 +47,9 @@ target yet.
 #### 🖥 A terminal that feels native
 xterm-256color shell that follows window resizes · one tab per session, all
 staying connected · scrollback with wheel, scrollbar and Shift+PgUp ·
-click-drag, double- and triple-click selection, with Ctrl/Cmd to collect
-several pieces · multi-line pastes open a review window before anything runs ·
+click-drag, double-click for a word, triple-click for the line after the
+prompt, with Ctrl/Cmd to collect several pieces · multi-line pastes open a
+review window before anything runs ·
 download a session's whole history as a text file.
 
 #### 📁 A Files panel that follows your shell

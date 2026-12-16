@@ -2,6 +2,7 @@ package ui
 
 import (
 	"strings"
+	"unicode"
 
 	"go-ssh/internal/term"
 )
@@ -31,10 +32,19 @@ func blankCell(c term.Cell) bool {
 	return !c.Cont && c.Comb == "" && (c.Char == ' ' || c.Char == 0)
 }
 
+// spaceAt reports whether the cell at x, y shows whitespace or nothing. The
+// second column of a wide character counts as that character.
+func spaceAt(s *term.Snapshot, x, y int) bool {
+	c := s.At(x, y)
+	if c.Cont && x > 0 {
+		c = s.At(x-1, y)
+	}
+	return !c.Cont && c.Comb == "" && (c.Char == 0 || unicode.IsSpace(c.Char))
+}
+
 // rowTextRange returns the part of row y that holds text: from the first
-// non-blank cell (column 0 when withIndent) to the last non-blank cell.
-// ok is false for a blank row.
-func rowTextRange(s *term.Snapshot, y int, withIndent bool) (r selRange, ok bool) {
+// non-blank cell to the last one. ok is false for a blank row.
+func rowTextRange(s *term.Snapshot, y int) (r selRange, ok bool) {
 	if s.Cols == 0 || s.Rows == 0 {
 		return selRange{}, false
 	}
@@ -56,10 +66,120 @@ func rowTextRange(s *term.Snapshot, y int, withIndent bool) (r selRange, ok bool
 	if first < 0 {
 		return selRange{}, false
 	}
-	if withIndent {
-		first = 0
-	}
 	return selRange{cellPos{first, y}, cellPos{last, y}}, true
+}
+
+// lineRows returns the first and last row of the line that row y is part
+// of: rows wrapped because the line was longer than the screen is wide
+// belong together. Only rows on the screen are counted.
+func lineRows(s *term.Snapshot, y int) (top, bottom int) {
+	top, bottom = y, y
+	for top > 0 && s.Wraps(top-1) {
+		top--
+	}
+	for bottom < s.Rows-1 && s.Wraps(bottom) {
+		bottom++
+	}
+	return top, bottom
+}
+
+// prevCell returns the cell before p in its line, across wrapped rows.
+func prevCell(s *term.Snapshot, p cellPos) (cellPos, bool) {
+	switch {
+	case p.X > 0:
+		return cellPos{p.X - 1, p.Y}, true
+	case p.Y > 0 && s.Wraps(p.Y-1):
+		return cellPos{s.Cols - 1, p.Y - 1}, true
+	}
+	return p, false
+}
+
+// nextCell returns the cell after p in its line, across wrapped rows.
+func nextCell(s *term.Snapshot, p cellPos) (cellPos, bool) {
+	switch {
+	case p.X < s.Cols-1:
+		return cellPos{p.X + 1, p.Y}, true
+	case p.Y < s.Rows-1 && s.Wraps(p.Y):
+		return cellPos{0, p.Y + 1}, true
+	}
+	return p, false
+}
+
+// wordRange returns the word at p: the cells around it up to the nearest
+// whitespace on either side, following the line across wrapped rows. ok is
+// false when p is on whitespace.
+func wordRange(s *term.Snapshot, p cellPos) (r selRange, ok bool) {
+	if s.Cols == 0 || s.Rows == 0 {
+		return selRange{}, false
+	}
+	p = cellPos{min(max(p.X, 0), s.Cols-1), min(max(p.Y, 0), s.Rows-1)}
+	if spaceAt(s, p.X, p.Y) {
+		return selRange{}, false
+	}
+	start, end := p, p
+	for {
+		q, ok := prevCell(s, start)
+		if !ok || spaceAt(s, q.X, q.Y) {
+			break
+		}
+		start = q
+	}
+	for {
+		q, ok := nextCell(s, end)
+		if !ok || spaceAt(s, q.X, q.Y) {
+			break
+		}
+		end = q
+	}
+	return selRange{start, end}, true
+}
+
+// lineRange returns the line row y is part of, across wrapped rows: from
+// right after the shell prompt, if the shell marked one, or from column 0,
+// to the last non-blank cell. ok is false when there is nothing to select.
+func lineRange(s *term.Snapshot, y int) (r selRange, ok bool) {
+	if s.Cols == 0 || s.Rows == 0 {
+		return selRange{}, false
+	}
+	top, bottom := lineRows(s, min(max(y, 0), s.Rows-1))
+	start := cellPos{0, top}
+	prompt := false
+mark:
+	for row := bottom; row >= top; row-- {
+		for x := s.Cols - 1; x >= 0; x-- {
+			if !s.At(x, row).PromptEnd {
+				continue
+			}
+			p, more := nextCell(s, cellPos{x, row})
+			if !more {
+				return selRange{}, false // the prompt ends the line
+			}
+			start, prompt = p, true
+			break mark
+		}
+	}
+	if prompt {
+		// The command, without the blanks between it and the prompt.
+		for spaceAt(s, start.X, start.Y) {
+			p, more := nextCell(s, start)
+			if !more {
+				return selRange{}, false
+			}
+			start = p
+		}
+	}
+	end := cellPos{s.Cols - 1, bottom}
+	for spaceAt(s, end.X, end.Y) {
+		p, more := prevCell(s, end)
+		if !more || p.before(start) {
+			return selRange{}, false
+		}
+		end = p
+	}
+	if end.before(start) {
+		return selRange{}, false
+	}
+	return selRange{start, end}, true
 }
 
 // span returns the selected columns [x0, x1] of row y and whether the row is
@@ -139,9 +259,10 @@ func (s *selection) rowSpans(y, cols int, out []colSpan) []colSpan {
 	return out
 }
 
-// selectionText extracts the text of r from the snapshot. Trailing blanks
-// of each row are dropped and rows are joined with "\n"; there is no
-// trailing newline.
+// selectionText extracts the text of r from the snapshot. Rows are joined
+// with "\n", except rows that were wrapped because their line was longer than
+// the screen is wide, which are joined directly. Trailing blanks of each line
+// are dropped; there is no trailing newline.
 func selectionText(s *term.Snapshot, r selRange) string {
 	if s.Cols == 0 || s.Rows == 0 {
 		return ""
@@ -152,7 +273,7 @@ func selectionText(s *term.Snapshot, r selRange) string {
 	}
 	start.Y = min(max(start.Y, 0), s.Rows-1)
 	end.Y = min(max(end.Y, 0), s.Rows-1)
-	var sb strings.Builder
+	var sb, line strings.Builder
 	for y := start.Y; y <= end.Y; y++ {
 		x0, x1 := 0, s.Cols-1
 		if y == start.Y {
@@ -161,7 +282,6 @@ func selectionText(s *term.Snapshot, r selRange) string {
 		if y == end.Y {
 			x1 = min(max(end.X, 0), s.Cols-1)
 		}
-		var line strings.Builder
 		for x := x0; x <= x1; x++ {
 			c := s.At(x, y)
 			if c.Cont {
@@ -173,10 +293,14 @@ func selectionText(s *term.Snapshot, r selRange) string {
 			}
 			line.WriteString(c.Text())
 		}
-		if y > start.Y {
-			sb.WriteByte('\n')
+		if y < end.Y && s.Wraps(y) {
+			continue // the line goes on in the next row
 		}
 		sb.WriteString(strings.TrimRight(line.String(), " "))
+		line.Reset()
+		if y < end.Y {
+			sb.WriteByte('\n')
+		}
 	}
 	return sb.String()
 }

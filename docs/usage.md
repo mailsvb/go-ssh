@@ -60,15 +60,39 @@ Option (macOS) and AltGr (Windows) compose characters as usual; dead keys work.
 
 ## Mouse
 
-Click and drag to mark text, double-click a row to mark its text, or
-triple-click to mark it with its indentation. When you release the button, a
-**Copy selected** menu appears next to the selection; click it to copy the
-text to the clipboard.
+Click and drag to mark text. Double-click marks the word under the pointer,
+up to the nearest space on either side, so a path or URL is marked whole.
+Triple-click marks the whole line up to its last character; if the shell
+marks its prompt (see below), the line starts right after the prompt.
+A line that is longer than the window and wraps onto the next rows counts as
+one line, and it is copied without line breaks where it wrapped.
 
-Hold Ctrl (Ctrl or Cmd on macOS) while dragging or double-clicking to add more
+When you release the button, a **Copy selected** menu appears next to the
+selection; click it to copy the text to the clipboard.
+
+Hold Ctrl (Ctrl or Cmd on macOS) while dragging or clicking to add more
 text to the selection. The menu opens again and copies all pieces, joined by
 line breaks, in the order you marked them. Clicking elsewhere, typing or
 scrolling clears the selection, so scroll to the text first, then mark it.
+
+### Leaving out the prompt
+
+The server does not tell go-ssh where the prompt ends unless the shell sends
+a marker for it (OSC 133;B). Without it, triple-click marks the line from its
+first column, prompt included. To add the marker, put this line at the end of
+the shell's startup file on the server:
+
+- bash, in `~/.bashrc`: `PS1="\[\e]133;A\a\]$PS1\[\e]133;B\a\]"`
+- zsh, in `~/.zshrc`: `PS1+=$'%{\e]133;B\a%}'`
+
+(The bash line also marks the start of the prompt: without it, bash 3.2, the
+version macOS ships, garbles typing after a prompt longer than the window is
+wide.)
+
+Shells and prompt themes that already send OSC 133 work without this. The
+marker does not reach go-ssh from a shell inside tmux or screen, and a theme
+that rebuilds `PS1` before every prompt drops a line added this way; add the
+marker in the theme's own settings instead.
 
 ## Phones and tablets
 

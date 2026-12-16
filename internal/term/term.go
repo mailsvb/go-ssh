@@ -31,6 +31,9 @@ type Cell struct {
 	// Wide marks a character that takes this cell and the next one; Cont
 	// marks that next cell, which has nothing of its own to draw.
 	Wide, Cont bool
+	// PromptEnd marks the last cell of a shell prompt, as reported by the
+	// shell (OSC 133;B): the command line starts after it.
+	PromptEnd bool
 }
 
 // Text returns the cell's character with its zero-width runes.
@@ -43,8 +46,11 @@ func (c Cell) Text() string {
 
 // Snapshot is a consistent copy of the screen.
 type Snapshot struct {
-	Cols, Rows    int
-	Cells         []Cell // row-major, len Cols*Rows
+	Cols, Rows int
+	Cells      []Cell // row-major, len Cols*Rows
+	// Wrapped[y] is set when row y goes on in row y+1 because its line was
+	// longer than the screen is wide.
+	Wrapped       []bool
 	CursorX       int
 	CursorY       int
 	CursorVisible bool
@@ -60,6 +66,10 @@ type Snapshot struct {
 
 // At returns the cell at x, y.
 func (s *Snapshot) At(x, y int) Cell { return s.Cells[y*s.Cols+x] }
+
+// Wraps reports whether row y goes on in row y+1; false for rows outside
+// the screen.
+func (s *Snapshot) Wraps(y int) bool { return y >= 0 && y < len(s.Wrapped) && s.Wrapped[y] }
 
 // Terminal is a thread-safe VT emulator.
 type Terminal struct {
@@ -167,6 +177,10 @@ func (t *Terminal) Snapshot(s *Snapshot, scroll int) {
 		s.Cells = make([]Cell, cols*rows)
 	}
 	s.Cells = s.Cells[:cols*rows]
+	if cap(s.Wrapped) < rows {
+		s.Wrapped = make([]bool, rows)
+	}
+	s.Wrapped = s.Wrapped[:rows]
 	mode := t.vt.Mode()
 	globalReverse := mode&vt10x.ModeReverse != 0
 	s.AltScreen = mode&vt10x.ModeAltScreen != 0
@@ -194,11 +208,15 @@ func (t *Terminal) Snapshot(s *Snapshot, scroll int) {
 				}
 				row[x] = t.cell(g, globalReverse)
 			}
+			// A line saved at another width does not end at the screen's
+			// edge, so it is not joined with the next one.
+			s.Wrapped[y] = len(line) == cols && line[cols-1].Wrapped()
 			continue
 		}
 		for x := range row {
 			row[x] = t.cell(t.vt.Cell(x, y-scroll), globalReverse)
 		}
+		s.Wrapped[y] = t.vt.Cell(cols-1, y-scroll).Wrapped()
 	}
 	cur := t.vt.Cursor()
 	s.CursorX = min(max(cur.X, 0), cols-1)
@@ -223,6 +241,6 @@ func (t *Terminal) cell(g vt10x.Glyph, globalReverse bool) Cell {
 	return Cell{
 		Char: ch, Comb: g.Comb, FG: fg, BG: bg,
 		Bold: bold, Italic: g.Mode&attrItalic != 0, Underline: g.Mode&attrUnderline != 0,
-		Wide: g.Wide(), Cont: g.WideCont(),
+		Wide: g.Wide(), Cont: g.WideCont(), PromptEnd: g.PromptEnd(),
 	}
 }

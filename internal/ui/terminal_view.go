@@ -578,8 +578,8 @@ func addsToSelection(m key.Modifiers, goos string) bool {
 }
 
 // handlePointer implements selection with the primary button (drag for a
-// range, double-click for a row's text, triple-click for it with its
-// indentation, Ctrl/Cmd to add) and paste with the secondary button.
+// range, double-click for a word, triple-click for the line after the
+// prompt, Ctrl/Cmd to add) and paste with the secondary button.
 func (tv *terminalView) handlePointer(gtx layout.Context, e pointer.Event) {
 	if e.Source == pointer.Touch {
 		tv.handleTouch(gtx, e)
@@ -607,15 +607,19 @@ func (tv *terminalView) handlePointer(gtx layout.Context, e pointer.Event) {
 				tv.clearSelection()
 			}
 			if n > 1 {
-				// Double-click: the row's text without the blanks around
-				// it. Triple-click: the same with its indentation; it
+				// Double-click: the word up to the whitespace around it.
+				// Triple-click: the whole line after the prompt; it
 				// replaces the double-click's range.
 				if n == 3 && add && tv.rowAdded {
 					tv.sel.dropLast()
 				}
 				tv.sel.dragging = false
 				tv.rowAdded = false
-				if r, ok := rowTextRange(&tv.snap, p.Y, n == 3); ok {
+				r, ok := wordRange(&tv.snap, p)
+				if n == 3 {
+					r, ok = lineRange(&tv.snap, p.Y)
+				}
+				if ok {
 					tv.rowAdded = tv.sel.add(r, selectionText(&tv.snap, r))
 					tv.menuAt = e.Position
 				}

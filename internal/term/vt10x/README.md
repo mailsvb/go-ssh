@@ -8,3 +8,6 @@ Local changes:
   lead cell with `Width 2` and a continuation cell with `Width 0`; zero-width
   runes (combining marks, U+FE0F, U+200D) attach to the previous cell's
   `Comb` instead of taking a cell.
+- Shell prompts (`width.go`, `str.go`): OSC 133;B flags the last cell of the
+  prompt (`Glyph.PromptEnd`), so a selection can start after it. The other
+  OSC 133 markers are ignored.

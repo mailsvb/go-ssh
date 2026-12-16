@@ -126,21 +126,18 @@ func TestRowTextRange(t *testing.T) {
 		"x",
 	)
 	cases := []struct {
-		name       string
-		y          int
-		withIndent bool
-		ok         bool
-		r          selRange
-		text       string
+		name string
+		y    int
+		ok   bool
+		r    selRange
+		text string
 	}{
-		{"double, indented", 0, false, true, newRange(cellPos{3, 0}, cellPos{9, 0}), "foo bar"},
-		{"triple, indented", 0, true, true, newRange(cellPos{0, 0}, cellPos{9, 0}), "   foo bar"},
-		{"double, blank row", 1, false, false, selRange{}, ""},
-		{"triple, blank row", 1, true, false, selRange{}, ""},
-		{"single character", 2, false, true, newRange(cellPos{0, 2}, cellPos{0, 2}), "x"},
+		{"indented", 0, true, newRange(cellPos{3, 0}, cellPos{9, 0}), "foo bar"},
+		{"blank row", 1, false, selRange{}, ""},
+		{"single character", 2, true, newRange(cellPos{0, 2}, cellPos{0, 2}), "x"},
 	}
 	for _, c := range cases {
-		r, ok := rowTextRange(s, c.y, c.withIndent)
+		r, ok := rowTextRange(s, c.y)
 		if ok != c.ok || r != c.r {
 			t.Errorf("%s: got %v %v, want %v %v", c.name, r, ok, c.r, c.ok)
 			continue
@@ -159,19 +156,122 @@ func TestRowTextRangeWideChars(t *testing.T) {
 	var s term.Snapshot
 	tm.Snapshot(&s, 0)
 	// Ends on a wide character: the range covers its second column.
-	r, ok := rowTextRange(&s, 0, false)
+	r, ok := rowTextRange(&s, 0)
 	if want := newRange(cellPos{2, 0}, cellPos{5, 0}); !ok || r != want {
 		t.Errorf("row 0: got %v %v, want %v", r, ok, want)
 	}
 	if got := selectionText(&s, r); got != "ab📖" {
 		t.Errorf("row 0 text %q", got)
 	}
-	r, ok = rowTextRange(&s, 1, true)
-	if want := newRange(cellPos{0, 1}, cellPos{5, 1}); !ok || r != want {
-		t.Errorf("row 1: got %v %v, want %v", r, ok, want)
+}
+
+// screenOf feeds out to an emulator of the given size and returns its
+// screen.
+func screenOf(t *testing.T, cols, rows int, out string) *term.Snapshot {
+	t.Helper()
+	tm := term.New(io.Discard, cols, rows)
+	t.Cleanup(tm.Close)
+	tm.Write([]byte(out))
+	var s term.Snapshot
+	tm.Snapshot(&s, 0)
+	return &s
+}
+
+func TestWordRange(t *testing.T) {
+	// Row 1 wraps into row 2: "see https://example.org/a/b now".
+	s := screenOf(t, 20, 4, "  ls -la /etc\t|x\r\n"+
+		"see https://example.org/a/b now\r\n"+
+		"📖ab 你好 c\u00a0d")
+	cases := []struct {
+		name string
+		p    cellPos
+		ok   bool
+		text string
+	}{
+		{"middle of a word", cellPos{10, 0}, true, "/etc"},
+		{"first letter", cellPos{2, 0}, true, "ls"},
+		{"option", cellPos{6, 0}, true, "-la"},
+		{"after a tab", cellPos{16, 0}, true, "|x"},
+		{"on a blank", cellPos{4, 0}, false, ""},
+		{"in the indentation", cellPos{0, 0}, false, ""},
+		{"right of the text", cellPos{19, 0}, false, ""},
+		{"start of a wrapped URL", cellPos{6, 1}, true, "https://example.org/a/b"},
+		{"end of a wrapped URL", cellPos{1, 2}, true, "https://example.org/a/b"},
+		{"word after the wrap", cellPos{9, 2}, true, "now"},
+		{"word at row start", cellPos{0, 1}, true, "see"},
+		{"wide char lead", cellPos{0, 3}, true, "📖ab"},
+		{"wide char second column", cellPos{6, 3}, true, "你好"},
+		{"before a no-break space", cellPos{10, 3}, true, "c"},
+		{"on a no-break space", cellPos{11, 3}, false, ""},
 	}
-	if got := selectionText(&s, r); got != "📖 ab☸️" {
-		t.Errorf("row 1 text %q", got)
+	for _, c := range cases {
+		r, ok := wordRange(s, c.p)
+		if ok != c.ok {
+			t.Errorf("%s: ok = %v", c.name, ok)
+			continue
+		}
+		if ok {
+			if got := selectionText(s, r); got != c.text {
+				t.Errorf("%s: text %q, want %q", c.name, got, c.text)
+			}
+		}
+	}
+}
+
+func TestLineRange(t *testing.T) {
+	const b = "\x1b]133;B\x07"
+	cases := []struct {
+		name string
+		out  string
+		y    int
+		ok   bool
+		text string
+	}{
+		{"after the prompt", "user@host:~$ " + b + "ls -la  ", 0, true, "ls -la"},
+		{"blanks after the marker", "$" + b + "   git log", 0, true, "git log"},
+		{"no marker: whole line with indentation", "  output text  ", 0, true, "  output text"},
+		{"no marker: prompt included", "user@host:~$ ls", 0, true, "user@host:~$ ls"},
+		{"empty prompt", "$ " + b, 0, false, ""},
+		{"blank line", "x\r\n\r\ny", 1, false, ""},
+		{"wrapped command", "$ " + b + "echo 0123456789abcdef", 1, true, "echo 0123456789abcdef"},
+		{"wrapped output", "0123456789abcdefghijklmn", 0, true, "0123456789abcdefghijklmn"},
+		{"prompt on the wrapped row", "0123456789abcdef$ " + b + "ls", 0, true, "ls"},
+		{"last marker wins", "$ " + b + "x\r$ " + b + "y", 0, true, "y"},
+		{"second prompt row", "~/src\r\n> " + b + "make", 1, true, "make"},
+	}
+	for _, c := range cases {
+		s := screenOf(t, 16, 4, c.out)
+		r, ok := lineRange(s, c.y)
+		if ok != c.ok {
+			t.Errorf("%s: ok = %v (range %v)", c.name, ok, r)
+			continue
+		}
+		if ok {
+			if got := selectionText(s, r); got != c.text {
+				t.Errorf("%s: text %q, want %q", c.name, got, c.text)
+			}
+		}
+	}
+}
+
+func TestSelectionTextJoinsWrappedRows(t *testing.T) {
+	// "hello world again" wraps after "hello worl"; "next" is a line of its
+	// own.
+	s := screenOf(t, 10, 3, "hello world again\r\nnext")
+	cases := []struct {
+		name string
+		r    selRange
+		want string
+	}{
+		{"whole wrapped line", newRange(cellPos{0, 0}, cellPos{9, 1}), "hello world again"},
+		{"across the wrap", newRange(cellPos{6, 0}, cellPos{0, 1}), "world"},
+		{"wrap then real break", newRange(cellPos{0, 0}, cellPos{3, 2}), "hello world again\nnext"},
+		{"ends on the wrapped row", newRange(cellPos{0, 0}, cellPos{4, 0}), "hello"},
+	}
+	for _, c := range cases {
+		if got := selectionText(s, c.r); got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 

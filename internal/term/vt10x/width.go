@@ -14,6 +14,11 @@ const (
 	attrWideCont = 1 << 9 // second column, covered by the lead cell
 )
 
+// attrPromptEnd marks the last cell of a shell prompt, as reported by the
+// shell with OSC 133;B. Like the wide flags it is never part of the cursor's
+// attributes, so a cell written or cleared later loses it.
+const attrPromptEnd = 1 << 10
+
 // maxComb limits how many zero-width runes one cell keeps.
 const maxComb = 32
 
@@ -23,6 +28,32 @@ func (g Glyph) Wide() bool { return g.Mode&attrWide != 0 }
 // WideCont reports whether g is the second column of a two-column
 // character; its content is drawn by the cell to its left.
 func (g Glyph) WideCont() bool { return g.Mode&attrWideCont != 0 }
+
+// PromptEnd reports whether g is the last cell of a shell prompt: the
+// command line starts after it.
+func (g Glyph) PromptEnd() bool { return g.Mode&attrPromptEnd != 0 }
+
+// markPromptEnd flags the cell before the cursor as the end of the prompt.
+// It is called for OSC 133;B, which the shell sends right after the prompt.
+// The prompt's own cell is flagged, not the first cell of the command, so
+// the mark stays while the command is typed and edited.
+func (t *State) markPromptEnd() {
+	x, y := t.cur.X, t.cur.Y
+	switch {
+	case t.cur.State&cursorWrapNext != 0:
+		// The prompt filled the row; the cursor still sits on its last cell.
+	case x > 0:
+		x--
+	case y > 0 && t.lines[y-1][t.cols-1].Wrapped():
+		// The prompt ended exactly at the end of the previous row.
+		x, y = t.cols-1, y-1
+	default:
+		return // no prompt on this line
+	}
+	t.lines[y][x].Mode |= attrPromptEnd
+	t.changed |= ChangedScreen
+	t.dirty[y] = true
+}
 
 // runeWidth returns how many columns r takes, like wcwidth: 0 for combining
 // marks and format characters (U+FE0F, U+200D, …), 2 for East Asian wide and

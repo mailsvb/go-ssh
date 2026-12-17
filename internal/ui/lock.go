@@ -269,6 +269,7 @@ func (a *App) unlocked(st *config.Store, cfg *config.Config) {
 	a.store, a.cfg = st, cfg
 	a.cfgPath = st.Path
 	a.closeLock()
+	a.updateTray()
 	a.startSync()
 	a.startMCP()
 }

@@ -72,11 +72,18 @@ type App struct {
 	connecting bool
 	cancel     context.CancelFunc
 
+	// hidden is set while the window is closed but the app runs on in the
+	// tray; quit ends it.
+	hidden, quit bool
+	// title is the window's title, set late if it changes while hidden.
+	title string
+
 	mu    sync.Mutex
 	queue []func()
 }
 
-// Run drives the window until it is closed.
+// Run drives the window until the app is to exit: on Exit in the tray, or,
+// where there is no tray, when the window is closed.
 func Run(w *app.Window) error {
 	a := &App{w: w, th: newTheme(), form: newConnectForm(), cfg: &config.Config{}, active: -1, native: native.New(w)}
 	if loc, err := config.Locate(); err != nil {
@@ -96,30 +103,48 @@ func Run(w *app.Window) error {
 
 	a.startDragQueue()
 	a.native.SetDropHandler(a)
+	a.native.StartTray(trayEvents{a}, a.loc.Dir)
 
 	var ops op.Ops
-	for {
+	for !a.quit {
 		ev := w.Event()
 		a.native.Event(ev)
 		switch e := ev.(type) {
 		case app.DestroyEvent:
-			a.runMCP(nil)
-			for _, tv := range a.sessions {
-				tv.close()
-			}
-			if a.cancel != nil {
-				a.cancel()
-			}
-			if a.overlay != nil {
-				a.overlay.answer(false)
-			}
+			a.shutdown()
 			return e.Err
+		case *app.ClosingEvent:
+			if a.native.HasTray() {
+				e.Abort()
+				a.hidden = true
+				a.native.HideWindow()
+			}
 		case app.FrameEvent:
 			a.drain()
 			gtx := frameContext(&ops, e)
 			a.layout(gtx)
 			e.Frame(gtx.Ops)
+		default:
+			// A hidden window may get no frames, only the wakeups of post.
+			a.drain()
 		}
+	}
+	a.shutdown()
+	return nil
+}
+
+// shutdown ends all that runs, before the app exits.
+func (a *App) shutdown() {
+	a.native.StopTray()
+	a.runMCP(nil)
+	for _, tv := range a.sessions {
+		tv.close()
+	}
+	if a.cancel != nil {
+		a.cancel()
+	}
+	if a.overlay != nil {
+		a.overlay.answer(false)
 	}
 }
 
@@ -360,11 +385,20 @@ func (a *App) activate(i int) {
 	a.active = i
 	if tv := a.current(); tv != nil {
 		tv.focusTries = 0 // grab the keyboard again
-		a.w.Option(app.Title(tv.label + " — " + AppName))
+		a.title = tv.label + " — " + AppName
 	} else {
-		a.w.Option(app.Title(AppName))
+		a.title = AppName
 	}
+	a.applyTitle()
 	a.w.Invalidate()
+}
+
+// applyTitle sets the window's title, unless the window is hidden: on
+// Windows, Gio shows a window whenever it sets an option of it.
+func (a *App) applyTitle() {
+	if !a.hidden && a.title != "" {
+		a.w.Option(app.Title(a.title))
+	}
 }
 
 // openNewTab shows a fresh connect screen for another connection.

@@ -1,7 +1,8 @@
 // Package native holds the platform code Gio does not provide: file
-// dialogs and drag and drop of files to and from the window. macOS uses
-// cgo and AppKit, Windows pure Go syscalls and COM, iOS and Android the
-// system document pickers through gioui.org/x/explorer.
+// dialogs, drag and drop of files to and from the window, and the icon in
+// the menu bar or notification area. macOS uses cgo and AppKit, Windows
+// pure Go syscalls and COM, iOS and Android the system document pickers
+// through gioui.org/x/explorer.
 package native
 
 import (

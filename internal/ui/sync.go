@@ -80,8 +80,10 @@ func (f *syncForm) values(old *config.SyncSettings) config.SyncSettings {
 // errNoConfig is returned when there is no config file to write.
 var errNoConfig = errors.New("the config file is not open")
 
-// storeConfig writes the config file as it is now.
+// storeConfig writes the config file as it is now. Every change to the
+// connections ends here, so the tray menu follows them.
 func (a *App) storeConfig() error {
+	a.updateTray()
 	if a.store == nil {
 		return errNoConfig
 	}

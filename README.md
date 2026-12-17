@@ -50,7 +50,9 @@ staying connected · scrollback with wheel, scrollbar and Shift+PgUp ·
 click-drag, double-click for a word, triple-click for the line after the
 prompt, with Ctrl/Cmd to collect several pieces · multi-line pastes open a
 review window before anything runs ·
-download a session's whole history as a text file.
+download a session's whole history as a text file · runs on in the menu bar
+or notification area when you close the window, with a menu that connects to
+any saved server.
 
 #### 📁 A Files panel that follows your shell
 Lists the shell's current directory and tracks every `cd`, without typing a

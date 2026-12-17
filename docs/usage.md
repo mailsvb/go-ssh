@@ -61,6 +61,28 @@ the tab bar. Closing the last tab returns to the connect screen.
 The [Files panel](files-panel.md) of a hidden tab pauses and catches up when
 you switch back.
 
+## Running in the background
+
+On macOS and Windows, closing the window does not end go-ssh. Sessions,
+transfers, sync and the [MCP server](mcp.md) go on, and the app stays
+unlocked. While it runs, go-ssh has an icon in the menu bar (macOS) or the
+notification area of the taskbar (Windows):
+
+- Click the icon to open the window again.
+- Right-click it (macOS: also Ctrl+click) for its menu:
+  - **Open**: opens the window.
+  - **Connect**: lists the saved connections. Picking one opens the window and
+    connects in a new tab. If no password or key is saved, the connect screen
+    asks for it. The list is there once go-ssh is unlocked.
+  - **Exit**: ends go-ssh with all its sessions, without asking.
+
+On macOS the Dock icon stays as well. Clicking it opens the window, and its
+menu has **Open** and **Connect** too. ⌘Q ends go-ssh like **Exit**.
+
+On Windows, starting go-ssh again opens the window of the running one. Windows
+11 puts new icons behind the **^** of the taskbar; drag the icon next to the
+clock to keep it in view.
+
 ## Scrollback
 
 Everything that scrolls off the top of the screen is kept. Scroll back with

@@ -46,6 +46,9 @@ path** replaces it at once; the old URL then stops working.
   set that up in your agent.
 - Agents only reach connections that are open. Closing a tab ends the access
   to it, and go-ssh never opens a connection for an agent.
+- Closing the window does not stop the server: go-ssh
+  [runs on in the background](usage.md#running-in-the-background) until you
+  choose **Exit** in the menu of its icon.
 
 ## What agents can do
 

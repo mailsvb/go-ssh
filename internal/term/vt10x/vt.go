@@ -38,6 +38,10 @@ type View interface {
 	// Title represents the title of the console window.
 	Title() string
 
+	// ResetModes drops what a program that ended without cleaning up has left
+	// behind; the text on the main screen stays.
+	ResetModes()
+
 	// Cell returns the glyph containing the character code, foreground color, and
 	// background color at position (x, y) relative to the top left of the terminal.
 	Cell(x, y int) Glyph

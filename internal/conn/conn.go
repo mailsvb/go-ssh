@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 
 	"github.com/pkg/sftp"
 
@@ -45,8 +46,9 @@ type Conn struct {
 	budget *budget
 	root   *Root
 
-	done chan struct{}
-	err  error
+	done     chan struct{}
+	err      error
+	timedOut atomic.Bool // the server stopped answering
 
 	mu     sync.Mutex
 	fs     transfer.RemoteFS // login user's file access, nil until FS
@@ -67,8 +69,12 @@ func New(c *sshclient.Client, l Login) *Conn {
 	cn.root = newRoot(cn)
 	go func() {
 		cn.err = c.Wait()
+		if cn.timedOut.Load() {
+			cn.err = ErrTimeout
+		}
 		close(cn.done)
 	}()
+	go cn.keepAlive(keepAliveEvery, keepAliveTimeout)
 	return cn
 }
 

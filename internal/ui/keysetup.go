@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"go-ssh/internal/config"
 	"go-ssh/internal/keylogin"
 	"go-ssh/internal/sshclient"
@@ -37,6 +39,8 @@ type loginInfo struct {
 	port     int
 	user     string
 	password string
+	signer   ssh.Signer // the private key, nil for password logins
+	hostKey  config.HostKey
 	// crypto are the algorithm settings the session was opened with.
 	crypto *config.CryptoSettings
 }
@@ -45,7 +49,8 @@ type loginInfo struct {
 // the server must offer it, and the user's authorized_keys must be
 // writable.
 func (tv *terminalView) startKeyCheck() {
-	if !tv.cn.OffersPublicKey() {
+	cn := tv.cn
+	if !cn.OffersPublicKey() {
 		tv.keyLogin = keyUnsupported
 		return
 	}
@@ -53,9 +58,9 @@ func (tv *terminalView) startKeyCheck() {
 	go func() {
 		ctx, cancel := context.WithTimeout(tv.ctx, keyCheckTimeout)
 		defer cancel()
-		err := keylogin.Probe(ctx, tv.cn)
+		err := keylogin.Probe(ctx, cn)
 		tv.app.post(func() {
-			if tv.keyLogin != keyChecking {
+			if tv.keyLogin != keyChecking || tv.cn != cn {
 				return
 			}
 			if err != nil {
@@ -75,13 +80,13 @@ func (a *App) setupKeyLogin(tv *terminalView) {
 		return
 	}
 	tv.keyLogin = keySettingUp
-	l := tv.login
-	hk := tv.cn.Info().HostKey
+	l, cn := tv.login, tv.cn
+	hk := cn.Info().HostKey
 	comment := keyComment(time.Now())
 	go func() {
 		ctx, cancel := context.WithTimeout(tv.ctx, keySetupTimeout)
 		defer cancel()
-		privateKey, line, err := installKey(ctx, tv.cn, l, hk, comment)
+		privateKey, line, err := installKey(ctx, cn, l, hk, comment)
 		a.post(func() {
 			if tv.ctx.Err() != nil {
 				return // the session was closed meanwhile
@@ -107,7 +112,7 @@ func (a *App) setupKeyLogin(tv *terminalView) {
 				go func() {
 					ctx, cancel := context.WithTimeout(tv.ctx, keyCheckTimeout)
 					defer cancel()
-					keylogin.Remove(ctx, tv.cn, line)
+					keylogin.Remove(ctx, cn, line)
 				}()
 				return
 			}

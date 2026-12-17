@@ -45,7 +45,9 @@ path** replaces it at once; the old URL then stops working.
 - go-ssh does not ask before a command runs. If you want to confirm each one,
   set that up in your agent.
 - Agents only reach connections that are open. Closing a tab ends the access
-  to it, and go-ssh never opens a connection for an agent.
+  to it, and go-ssh never opens a connection for an agent. A session that
+  [reconnects](usage.md#lost-connections) gets a new id, as its shell is a new
+  one.
 - Closing the window does not stop the server: go-ssh
   [runs on in the background](usage.md#running-in-the-background) until you
   choose **Exit** in the menu of its icon.

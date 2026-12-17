@@ -53,9 +53,15 @@ func (tv *terminalView) typeBytes(gtx layout.Context, b []byte) {
 	if len(b) == 0 {
 		return
 	}
+	if tv.link.state != linkUp {
+		if bytes.IndexByte(b, '\r') >= 0 {
+			tv.retryNow()
+		}
+		return
+	}
 	tv.clearSelection()
 	tv.setScroll(0)
-	tv.send(b)
+	tv.sendTyped(b)
 	tv.lastActive = gtx.Now
 	if bytes.IndexByte(b, '\r') >= 0 {
 		tv.files.noteEnter(gtx.Now)

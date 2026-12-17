@@ -151,6 +151,16 @@ func (t *Terminal) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// ResetModes makes the terminal ready for a new shell after the last one was
+// cut off: it leaves the alternate screen and resets colors, modes and
+// unfinished sequences. The text on the screen and the history stay.
+func (t *Terminal) ResetModes() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.pending, t.osc7 = nil, osc7Scanner{}
+	t.vt.ResetModes()
+}
+
 // completePrefix returns the length of buf without a trailing, incomplete
 // UTF-8 sequence.
 func completePrefix(buf []byte) int {

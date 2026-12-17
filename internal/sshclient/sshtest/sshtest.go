@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"testing"
 
@@ -61,6 +62,8 @@ type Server struct {
 	peak    int // most session channels open at once on one connection
 	refused int // session channels refused because of MaxSessions
 	conns   []*ssh.ServerConn
+	logins  int  // password logins tried
+	mute    bool // see Mute
 }
 
 // New starts a server with password and key login.
@@ -91,7 +94,10 @@ func NewWith(t testing.TB, o Options) *Server {
 			return nil, errors.New("denied")
 		},
 		PasswordCallback: func(c ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
-			if c.User() == User && string(pw) == o.Password {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.logins++
+			if c.User() == User && string(pw) == s.opts.Password {
 				return nil, nil
 			}
 			return nil, errors.New("denied")
@@ -127,6 +133,46 @@ func (s *Server) SetUserKey(k ssh.PublicKey) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.userKey = k
+}
+
+// SetPassword changes the password accepted for User.
+func (s *Server) SetPassword(pw string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.opts.Password = pw
+}
+
+// Logins returns how many password logins were tried.
+func (s *Server) Logins() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.logins
+}
+
+// Open returns how many connections are open.
+func (s *Server) Open() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.conns)
+}
+
+// Mute stops the server from answering keepalives, like one that is gone
+// without closing its connections.
+func (s *Server) Mute() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mute = true
+}
+
+func (s *Server) answer(reqs <-chan *ssh.Request) {
+	for r := range reqs {
+		s.mu.Lock()
+		mute := s.mute
+		s.mu.Unlock()
+		if r.WantReply && !mute {
+			r.Reply(false, nil)
+		}
+	}
 }
 
 // WinSize returns the cols and rows of the last window-change.
@@ -171,7 +217,12 @@ func (s *Server) handle(nc net.Conn, cfg *ssh.ServerConfig) {
 	s.mu.Lock()
 	s.conns = append(s.conns, sc)
 	s.mu.Unlock()
-	go ssh.DiscardRequests(reqs)
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.conns = slices.DeleteFunc(s.conns, func(c *ssh.ServerConn) bool { return c == sc })
+	}()
+	go s.answer(reqs)
 	var open int // session channels open on this connection; guarded by s.mu
 	for nch := range chans {
 		if nch.ChannelType() != "session" {
@@ -204,14 +255,14 @@ func (s *Server) handle(nc net.Conn, cfg *ssh.ServerConfig) {
 			s.mu.Unlock()
 		})
 		go func() {
-			s.serve(ch, creqs, done)
+			s.serve(sc, ch, creqs, done)
 			done()
 		}()
 	}
 }
 
 // serve answers the requests of one session channel until it closes.
-func (s *Server) serve(ch ssh.Channel, creqs <-chan *ssh.Request, ended func()) {
+func (s *Server) serve(sc *ssh.ServerConn, ch ssh.Channel, creqs <-chan *ssh.Request, ended func()) {
 	size := &pty.Winsize{Cols: 80, Rows: 24}
 	var tty *os.File // terminal of Options.Shell
 	for r := range creqs {
@@ -231,7 +282,7 @@ func (s *Server) serve(ch ssh.Channel, creqs <-chan *ssh.Request, ended func()) 
 		case "shell":
 			if len(s.opts.Shell) == 0 {
 				r.Reply(true, nil)
-				go echoShell(ch)
+				go echoShell(ch, sc)
 				continue
 			}
 			c := exec.Command(s.opts.Shell[0], s.opts.Shell[1:]...)
@@ -294,8 +345,10 @@ func ptyShell(ch ssh.Channel, c *exec.Cmd, f *os.File) {
 	ch.Close()
 }
 
-// echoShell greets, echoes input and exits on "exit".
-func echoShell(ch ssh.Channel) {
+// echoShell greets, echoes input and exits on "exit". It also ends in other
+// ways: "vanish" closes the session without an exit status, "killed" reports
+// a signal, and "quit" closes the whole connection, as some routers do.
+func echoShell(ch ssh.Channel, sc *ssh.ServerConn) {
 	io.WriteString(ch, "welcome\r\n")
 	buf := make([]byte, 256)
 	for {
@@ -306,6 +359,24 @@ func echoShell(ch ssh.Channel) {
 		if bytes.Contains(buf[:n], []byte("exit")) {
 			exitStatus(ch, 0)
 			ch.Close()
+			return
+		}
+		if bytes.Contains(buf[:n], []byte("vanish")) {
+			ch.Close()
+			return
+		}
+		if bytes.Contains(buf[:n], []byte("killed")) {
+			ch.SendRequest("exit-signal", false, ssh.Marshal(struct {
+				Signal string
+				Core   bool
+				Msg    string
+				Lang   string
+			}{Signal: "KILL"}))
+			ch.Close()
+			return
+		}
+		if bytes.Contains(buf[:n], []byte("quit")) {
+			sc.Close()
 			return
 		}
 		ch.Write(buf[:n])

@@ -55,8 +55,36 @@ shows `user@host` (plus `:port` when it is not 22), with the
     where. Colors are dropped and lines that wrapped are joined again.
   - **Close session**: same as the **×**.
 
-When a shell exits, its tab closes and a short note appears on the right of
-the tab bar. Closing the last tab returns to the connect screen.
+When you end a session, with `exit`, `logout` or Ctrl+D, its tab closes and a
+short note appears on the right of the tab bar. Closing the last tab returns to
+the connect screen.
+
+### Lost connections
+
+If the connection is lost instead (the server reboots, the network goes away,
+the computer was asleep, or someone ends your shell on the server), the tab
+stays open with its text, and go-ssh reconnects by itself until it works or you
+close the tab. A plug on the tab and a bar above the terminal show this.
+
+- The waits between attempts grow from 1 to 30 seconds. **Reconnect now** or
+  Return tries at once; **Close** gives up. Anything else you type meanwhile is
+  dropped.
+- The new connection starts a **new shell**. Programs that ran in the old one
+  have usually ended, and you start in your home folder again. Use `tmux` or
+  `screen` on the server to keep programs running.
+- Transfers that ran fail and are not resumed. An open editor keeps its text,
+  so you can save once the session is back. Files opened as root are the
+  exception: copy your text, open a root shell again and reopen the file.
+- go-ssh stops trying when the host key has changed, when the server has
+  refused the login twice, or when there is no common encryption algorithm. The
+  bar says why. A changed host key is never accepted without asking you.
+
+To notice a dead connection, go-ssh asks the server for a sign of life every 15
+seconds and gives up after 45 seconds of silence.
+
+How go-ssh tells the two apart: a shell that ends by itself reports an exit
+status, a lost connection does not. So a server that logs you out when idle by
+ending the shell (`TMOUT` in bash) closes the tab, like `exit`.
 
 The [Files panel](files-panel.md) of a hidden tab pauses and catches up when
 you switch back.
@@ -175,4 +203,5 @@ On iOS and Android:
 - The files panel covers the terminal on narrow screens; close it to get
   back. Upload, download, key files and saved history go through the system
   file picker, one file at a time. There is no drag and drop.
-- iOS suspends apps in the background, which ends their SSH sessions.
+- iOS suspends apps in the background, which ends their SSH sessions. go-ssh
+  [reconnects](#lost-connections) when you come back.

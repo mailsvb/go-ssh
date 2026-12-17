@@ -68,6 +68,7 @@ type xferJob struct {
 	cancel context.CancelFunc
 
 	state xferState
+	lost  bool // ended by a lost connection
 	err   string
 	ended time.Time
 
@@ -92,6 +93,26 @@ func newTransfers(a *App, p *filePanel) *transfers {
 func (t *transfers) stop() {
 	for _, j := range t.jobs {
 		if j.cancel != nil {
+			j.cancel()
+		}
+	}
+}
+
+const xferLost = "connection lost"
+
+// lost fails every job that has not ended, because the connection was lost.
+func (t *transfers) lost() {
+	for _, j := range t.jobs {
+		switch j.state {
+		case xferQueued:
+			j.cancel()
+			j.batch.left--
+			j.state, j.err = xferFailed, xferLost
+			if j.onEnd != nil {
+				go j.onEnd(errors.New(xferLost))
+			}
+		case xferRunning:
+			j.lost = true
 			j.cancel()
 		}
 	}
@@ -289,6 +310,8 @@ func (t *transfers) finish(j *xferJob, skipped bool, err error) {
 	t.busy = false
 	j.ended = time.Now()
 	switch {
+	case j.lost && err != nil:
+		j.state, j.err = xferFailed, xferLost
 	case skipped || errors.Is(err, context.Canceled):
 		j.state = xferSkipped
 	case err != nil:

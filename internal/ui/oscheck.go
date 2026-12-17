@@ -14,10 +14,11 @@ const osCheckTimeout = 15 * time.Second
 // runs, for the icon on the tab and in the list of saved connections. It
 // runs on every connect, as the server may have been installed anew.
 func (tv *terminalView) startOSCheck() {
+	cn := tv.cn
 	go func() {
 		ctx, cancel := context.WithTimeout(tv.ctx, osCheckTimeout)
 		defer cancel()
-		vendor, err := osinfo.Detect(ctx, tv.cn)
+		vendor, err := osinfo.Detect(ctx, cn)
 		tv.app.post(func() { tv.app.finishOSCheck(tv, vendor, err) })
 	}()
 }

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -24,6 +25,11 @@ import (
 
 // ErrHostKeyRejected is returned when the user rejects the host key.
 var ErrHostKeyRejected = errors.New("host key rejected")
+
+// AuthError is returned when the server refused the login.
+type AuthError struct{ msg string }
+
+func (e *AuthError) Error() string { return "authentication failed: " + e.msg }
 
 // Params describes the connection to make.
 type Params struct {
@@ -56,6 +62,7 @@ type Verifier func(HostKeyRequest) bool
 // Client is an authenticated connection.
 type Client struct {
 	ssh     *ssh.Client
+	net     *watchedConn
 	HostKey config.HostKey
 	// Accepted reports whether the key was confirmed interactively during
 	// this connect (new or replaced), as opposed to matching the pin.
@@ -153,10 +160,12 @@ func Dial(ctx context.Context, p Params, verify Verifier) (*Client, error) {
 	}
 
 	d := net.Dialer{Timeout: DialTimeout}
-	conn, err := d.DialContext(ctx, "tcp", addr)
+	nc, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
 	}
+	conn := &watchedConn{Conn: nc}
+	c.net = conn
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 
@@ -188,12 +197,12 @@ func friendly(err error, withKey, withPassword bool) error {
 	var se *ssh.ServerAuthError
 	if errors.As(err, &se) || strings.Contains(err.Error(), "unable to authenticate") {
 		if withKey && withPassword {
-			return errors.New("authentication failed: the server accepted neither the key nor the password")
+			return &AuthError{"the server accepted neither the key nor the password"}
 		}
 		if withKey {
-			return errors.New("authentication failed: the server did not accept the key for this user")
+			return &AuthError{"the server did not accept the key for this user"}
 		}
-		return errors.New("authentication failed: wrong username or password")
+		return &AuthError{"wrong username or password"}
 	}
 	return err
 }
@@ -204,6 +213,30 @@ func (c *Client) Close() error { return c.ssh.Close() }
 // Wait blocks until the connection is closed, by Close or by the network,
 // and returns why.
 func (c *Client) Wait() error { return c.ssh.Wait() }
+
+// Ping asks the server for a sign of life and blocks until it answers or the
+// connection ends. Servers refuse the request, which is an answer too.
+func (c *Client) Ping() error {
+	_, _, err := c.ssh.SendRequest("keepalive@openssh.com", true, nil)
+	return err
+}
+
+// LastRead returns when the server sent anything last.
+func (c *Client) LastRead() time.Time { return time.Unix(0, c.net.last.Load()) }
+
+// watchedConn notes when data arrives.
+type watchedConn struct {
+	net.Conn
+	last atomic.Int64 // Unix nanoseconds
+}
+
+func (w *watchedConn) Read(p []byte) (int, error) {
+	n, err := w.Conn.Read(p)
+	if n > 0 {
+		w.last.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
 
 // execStderrMax bounds the stderr kept for Exec's error message.
 const execStderrMax = 4096

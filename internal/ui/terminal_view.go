@@ -3,14 +3,13 @@ package ui
 import (
 	"bytes"
 	"context"
-	"errors"
-	"fmt"
 	"image"
 	"image/color"
 	"io"
 	"math"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/f32"
@@ -28,7 +27,6 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
-	"golang.org/x/crypto/ssh"
 	"golang.org/x/image/math/fixed"
 
 	"go-ssh/internal/conn"
@@ -52,7 +50,8 @@ type terminalView struct {
 	cn    *conn.Conn
 	shell *sshclient.Shell
 	term  *term.Terminal
-	input chan []byte
+	// input queues bytes for the shell; nil while there is none to take them.
+	input atomic.Pointer[inputQueue]
 	snap  term.Snapshot
 
 	// Cell metrics in pixels, recomputed when the display scale changes.
@@ -131,8 +130,13 @@ type terminalView struct {
 	tabTouchAt  time.Time
 	tabTouchPos f32.Point
 
-	// ctx is cancelled when the session is closed; it bounds background work
-	// such as the key login check.
+	// link is the state of the connection; typed remembers whether the user
+	// ended the shell.
+	link  link
+	typed exitTracker
+
+	// ctx is cancelled when the session is closed, not when its connection is
+	// lost; it bounds background work such as the key login check.
 	ctx    context.Context
 	cancel context.CancelFunc
 	// login is how the session logged in, for setting up key login.
@@ -150,9 +154,9 @@ func newTerminalView(a *App, cn *conn.Conn, label string, login loginInfo) *term
 		label:   label,
 		cn:      cn,
 		login:   login,
-		input:   make(chan []byte, inputQueueCap),
 		compose: key.Range{Start: -1, End: -1},
 	}
+	tv.openInput()
 	tv.files = newFilePanel(a, cn)
 	if mobile {
 		tv.keys = newKeyBar()
@@ -171,13 +175,26 @@ type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-// send queues bytes for the remote shell without blocking the UI.
+// inputQueue holds input for one shell.
+type inputQueue chan []byte
+
+// openInput starts a new queue, so that nothing meant for the last shell
+// reaches the next one.
+func (tv *terminalView) openInput() inputQueue {
+	q := make(inputQueue, inputQueueCap)
+	tv.input.Store(&q)
+	return q
+}
+
+// send queues bytes for the remote shell without blocking the UI. Without a
+// shell they are dropped.
 func (tv *terminalView) send(p []byte) {
-	if len(p) == 0 {
+	q := tv.input.Load()
+	if len(p) == 0 || q == nil {
 		return
 	}
 	select {
-	case tv.input <- p:
+	case *q <- p:
 	default: // remote is not reading; drop rather than freeze the UI
 	}
 }
@@ -186,53 +203,57 @@ func (tv *terminalView) send(p []byte) {
 func (tv *terminalView) start(cols, rows int) {
 	tv.started = true
 	tv.startCols, tv.startR = cols, rows
+	cn, q := tv.cn, *tv.input.Load()
 	go func() {
 		out := writerFunc(func(p []byte) (int, error) {
 			tv.term.Write(p)
 			tv.app.w.Invalidate()
 			return len(p), nil
 		})
-		sh, err := tv.cn.Shell(cols, rows, out)
+		sh, err := cn.Shell(cols, rows, out)
 		if err != nil {
-			tv.cn.Close()
+			cn.Close()
 			tv.app.post(func() { tv.app.endSession(tv, "Could not start shell: "+err.Error(), true) })
 			return
 		}
-		go func() {
-			for {
-				select {
-				case p := <-tv.input:
-					if _, err := sh.Write(p); err != nil {
-						return
-					}
-				case <-sh.Done():
+		tv.runShell(cn, sh, q, cols, rows, func() {})
+	}()
+}
+
+// runShell feeds sh, which was opened on cn with the given size, from q until
+// it ends, and then closes cn. up runs on the UI goroutine first.
+func (tv *terminalView) runShell(cn *conn.Conn, sh *sshclient.Shell, q inputQueue, cols, rows int, up func()) {
+	go func() {
+		for {
+			select {
+			case p := <-q:
+				if _, err := sh.Write(p); err != nil {
 					return
 				}
+			case <-sh.Done():
+				return
 			}
-		}()
-		tv.app.post(func() {
-			tv.shell = sh
-			if tv.cols != cols || tv.rows != rows {
-				sh.Resize(tv.cols, tv.rows)
-			}
-			// Not earlier: a server may allow a single session only, and
-			// that one is for the shell.
-			tv.startOSCheck()
-		})
-		<-sh.Done()
-		msg, isErr := "Session to "+tv.label+" closed.", false
-		var exitErr *ssh.ExitError
-		var missing *ssh.ExitMissingError
-		switch err := sh.Err(); {
-		case err == nil, errors.As(err, &missing):
-		case errors.As(err, &exitErr):
-			msg = fmt.Sprintf("Session to %s closed (exit status %d).", tv.label, exitErr.ExitStatus())
-		default:
-			msg, isErr = "Session to "+tv.label+" ended: "+err.Error(), true
 		}
-		tv.cn.Close()
-		tv.app.post(func() { tv.app.endSession(tv, msg, isErr) })
 	}()
+	tv.app.post(func() {
+		if tv.ctx.Err() != nil {
+			cn.Close() // the tab was closed meanwhile
+			return
+		}
+		up()
+		tv.shell = sh
+		tv.link.upSince = time.Now()
+		if tv.cols != cols || tv.rows != rows {
+			sh.Resize(tv.cols, tv.rows)
+		}
+		// Not earlier: a server may allow a single session only, and
+		// that one is for the shell.
+		tv.startOSCheck()
+	})
+	<-sh.Done()
+	e := waitEnd(cn, sh.Err())
+	cn.Close()
+	tv.app.post(func() { tv.shellEnded(e) })
 }
 
 // close tears the session down.
@@ -276,7 +297,12 @@ func (tv *terminalView) layout(gtx layout.Context, th *material.Theme) layout.Di
 	tv.handleEvents(gtx)
 
 	size := gtx.Constraints.Max
-	if tv.files.update(gtx) && !tv.files.full {
+	// Without a connection the files panel only shows what it had.
+	fgtx := gtx
+	if tv.link.state != linkUp {
+		fgtx = gtx.Disabled()
+	}
+	if tv.files.update(fgtx) && !tv.files.full {
 		tv.requestFocus(gtx)
 	}
 	// The side panel (or its rail) takes the right edge; the terminal gets
@@ -360,7 +386,7 @@ func (tv *terminalView) layout(gtx layout.Context, th *material.Theme) layout.Di
 	}
 
 	poff := op.Offset(image.Pt(termSize.X, 0)).Push(gtx.Ops)
-	pgtx := gtx
+	pgtx := fgtx
 	pgtx.Constraints = layout.Exact(image.Pt(sideW, size.Y))
 	tv.files.layout(pgtx, th)
 	poff.Pop()
@@ -369,14 +395,18 @@ func (tv *terminalView) layout(gtx layout.Context, th *material.Theme) layout.Di
 	// Laid out after the input area, so the menu sits on top and gets its
 	// clicks instead of the terminal.
 	tv.layoutCopyMenu(gtx, th, termSize)
+	tv.layoutLink(gtx, th, size)
 	if tv.review != nil {
 		rgtx := gtx
 		rgtx.Constraints = layout.Exact(size)
 		if txt, send, done := tv.review.layout(rgtx, th, tv.label); done {
 			tv.review = nil
-			if send && strings.TrimSpace(txt) != "" {
+			if send && strings.TrimSpace(txt) != "" && tv.link.state != linkUp {
+				tv.app.tabs.notify("Not sent: "+tv.label+" is not connected.", true)
+				tv.review = newPasteOverlay(txt)
+			} else if send && strings.TrimSpace(txt) != "" {
 				tv.setScroll(0)
-				tv.send(sendAllBytes(txt))
+				tv.sendTyped(sendAllBytes(txt))
 				tv.files.noteEnter(gtx.Now)
 			}
 			tv.lastActive = gtx.Now
@@ -427,7 +457,7 @@ func (tv *terminalView) openEditor(p string) {
 	}
 	tv.clearSelection()
 	open, asRoot := tv.files.editorFS()
-	tv.editor = newFileEditor(tv.app, open, asRoot, tv.files.ctx, p)
+	tv.editor = newFileEditor(tv.app, open, asRoot, tv.ctx, p)
 	tv.app.w.Invalidate()
 }
 
@@ -904,7 +934,7 @@ func (tv *terminalView) handleEvents(gtx layout.Context) {
 				tv.review = newPasteOverlay(txt)
 			default:
 				tv.setScroll(0)
-				tv.send(pasteBytes(txt)) // never ends with Return
+				tv.sendTyped(pasteBytes(txt)) // never ends with Return
 			}
 			tv.lastActive = gtx.Now
 		}

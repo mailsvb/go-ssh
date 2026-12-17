@@ -23,6 +23,7 @@ import (
 	"gioui.org/widget/material"
 	"golang.org/x/exp/shiny/materialdesign/icons"
 
+	"go-ssh/internal/conn"
 	"go-ssh/internal/transfer"
 )
 
@@ -84,18 +85,27 @@ type fileEditor struct {
 
 // newFileEditor starts loading the remote file p through the file system
 // openFS returns; asRoot marks that it works as root. Its work stops when
-// parent is cancelled (the session closed) or the editor is closed.
+// parent is cancelled (the session closed) or the editor is closed. A lost
+// connection does not close the editor; see fileEditor.rebind.
 func newFileEditor(a *App, openFS func(context.Context) (transfer.RemoteFS, error), asRoot bool, parent context.Context, p string) *fileEditor {
 	ctx, cancel := context.WithCancel(parent)
 	fe := &fileEditor{path: p, name: path.Base(p), openFS: openFS, asRoot: asRoot, post: a.post, ctx: ctx, cancel: cancel}
 	fe.editor.SingleLine = false
 	fe.editor.Submit = false
-	go fe.load()
+	go fe.load(openFS)
 	return fe
 }
 
-func (fe *fileEditor) load() {
-	data, err := fe.fetch()
+// rebind lets the editor save through a new connection.
+func (fe *fileEditor) rebind(cn *conn.Conn) {
+	fe.openFS = cn.FS
+	if fe.asRoot {
+		fe.openFS = cn.Root().FS
+	}
+}
+
+func (fe *fileEditor) load(openFS func(context.Context) (transfer.RemoteFS, error)) {
+	data, err := fe.fetch(openFS)
 	var txt string
 	var crlf bool
 	if err == nil {
@@ -116,10 +126,10 @@ func (fe *fileEditor) load() {
 	})
 }
 
-func (fe *fileEditor) fetch() ([]byte, error) {
+func (fe *fileEditor) fetch(openFS func(context.Context) (transfer.RemoteFS, error)) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(fe.ctx, editTimeout)
 	defer cancel()
-	fs, err := fe.openFS(ctx)
+	fs, err := openFS(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -145,13 +155,13 @@ func (fe *fileEditor) save(force bool) {
 	}
 	txt := fe.txt
 	data := encodeEditable(txt, fe.crlf)
-	base := fe.origRaw
+	base, openFS := fe.origRaw, fe.openFS
 	fe.saving, fe.status, fe.statusErr, fe.ask = true, "", false, askNone
 	go func() {
 		ctx, cancel := context.WithTimeout(fe.ctx, editTimeout)
 		defer cancel()
 		changed := false
-		fs, err := fe.openFS(ctx)
+		fs, err := openFS(ctx)
 		if err == nil && !force {
 			cur, rerr := transfer.ReadFile(ctx, fs, fe.path, editMaxSize)
 			switch {
@@ -172,6 +182,8 @@ func (fe *fileEditor) save(force bool) {
 				return
 			}
 			switch {
+			case fe.asRoot && errors.Is(err, conn.ErrSudoPassword):
+				fe.status, fe.statusErr = "Saving failed: sudo is locked. Copy your text, open a root shell again and reopen the file.", true
 			case err != nil:
 				fe.status, fe.statusErr = "Saving failed: "+transfer.Describe(err), true
 			case changed:

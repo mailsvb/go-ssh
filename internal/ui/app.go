@@ -210,7 +210,7 @@ func (a *App) layout(gtx layout.Context) {
 			}),
 		)
 		zone = image.Rectangle{}
-		if tv := a.current(); tv != nil && !tv.modal() {
+		if tv := a.current(); tv != nil && !tv.modal() && tv.link.state == linkUp {
 			zone = tv.panelRect.Add(image.Pt(0, tabsH))
 		}
 		switch {
@@ -342,9 +342,10 @@ func (a *App) connect() {
 				saveErr = a.saveConfig()
 			}
 			cn := conn.New(client, conn.Login{User: user, Password: p.Password})
-			tv := newTerminalView(a, cn, label, loginInfo{host: host, port: port, user: user, password: p.Password, crypto: p.Crypto})
+			tv := newTerminalView(a, cn, label, loginInfo{host: host, port: port, user: user,
+				password: p.Password, signer: p.Signer, hostKey: client.HostKey, crypto: p.Crypto})
 			tv.tabText = tab
-			a.conns.Add(cn, conn.Meta{Name: a.connName(user, host, port, tab), User: user, Host: host, Port: port})
+			a.register(tv)
 			tv.os = knownOS // until the check that follows the shell start
 			a.sessions = append(a.sessions, tv)
 			a.activate(len(a.sessions) - 1)
@@ -359,6 +360,12 @@ func (a *App) connect() {
 			}
 		})
 	}()
+}
+
+// register lists tv's connection for the MCP server.
+func (a *App) register(tv *terminalView) {
+	l := tv.login
+	a.conns.Add(tv.cn, conn.Meta{Name: a.connName(l.user, l.host, l.port, tv.tabText), User: l.user, Host: l.host, Port: l.port})
 }
 
 // connName is the alias of a stored connection, or else fallback.
@@ -435,7 +442,8 @@ func (a *App) closeSession(tv *terminalView) {
 	}
 }
 
-// endSession removes a session whose shell ended. With no tabs left the
+// endSession removes a session whose shell ended, unless its connection was
+// lost; see terminalView.shellEnded. With no tabs left the
 // connect screen shows msg if it is an error; otherwise the tab bar shows
 // it for a while.
 func (a *App) endSession(tv *terminalView, msg string, isErr bool) {

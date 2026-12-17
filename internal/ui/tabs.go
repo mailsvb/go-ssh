@@ -163,10 +163,19 @@ func (a *App) layoutTab(gtx layout.Context, tv *terminalView, active bool) layou
 			fg = colText
 		}
 		textX := pad
-		if tv.os != "" {
+		if tv.os != "" || tv.link.state != linkUp {
 			s := gtx.Dp(tabIconS)
 			off := op.Offset(image.Pt(pad, (sz.Y-s)/2)).Push(gtx.Ops)
-			osicon.Draw(gtx, tv.os, s, fg)
+			switch tv.link.state {
+			case linkUp:
+				osicon.Draw(gtx, tv.os, s, fg)
+			case linkDialing:
+				spinner(gtx, s, colAccent)
+			case linkWaiting:
+				plugIcon(gtx, s, colAccent) // a spinner would redraw all night
+			case linkStopped:
+				plugIcon(gtx, s, colDanger)
+			}
 			off.Pop()
 			textX += s + gtx.Dp(tabIconGap)
 		}

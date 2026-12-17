@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -157,6 +158,30 @@ func (p *filePanel) stop() {
 	}
 	p.cancel()
 	p.xfers.stop()
+}
+
+// lost makes the panel inert because the connection was lost. It keeps what
+// it shows until renew replaces it.
+func (p *filePanel) lost() {
+	if p.ctx.Err() != nil {
+		return
+	}
+	p.cancel()
+	p.xfers.lost()
+	p.busy, p.resizing, p.dropHover = false, false, false
+}
+
+// renew returns the panel for the connection that follows a lost one.
+func (p *filePanel) renew(cn *conn.Conn) *filePanel {
+	n := newFilePanel(p.app, cn)
+	n.open, n.frac, n.full, n.onEdit = p.open, p.frac, p.full, p.onEdit
+	n.lastW, n.lastTotal = p.lastW, p.lastTotal
+	n.xfers.jobs = slices.Clone(p.xfers.jobs)
+	if n.open {
+		n.nextPoll = time.Now().Add(panelPollEvery)
+		n.noteEnter(time.Now())
+	}
+	return n
 }
 
 // note shows msg in the footer for a few seconds.

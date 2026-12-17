@@ -303,12 +303,7 @@ func (t *State) defaultCursor() Cursor {
 func (t *State) reset() {
 	t.cur = t.defaultCursor()
 	t.saveCursor()
-	for i := range t.tabs {
-		t.tabs[i] = false
-	}
-	for i := tabspaces; i < len(t.tabs); i += tabspaces {
-		t.tabs[i] = true
-	}
+	t.resetTabs()
 	t.top = 0
 	t.bottom = t.rows - 1
 	if t.mode&ModeAltScreen != 0 {
@@ -319,6 +314,38 @@ func (t *State) reset() {
 	t.mode = ModeWrap
 	t.clearAll()
 	t.moveTo(0, 0)
+}
+
+// ResetModes leaves the alternate screen, drops an unfinished escape sequence
+// and sets colors, cursor, tabs, scroll region and modes back to their
+// defaults. Unlike reset, it keeps the main screen and the cursor's place.
+func (t *State) ResetModes() {
+	t.lock()
+	defer t.unlock()
+	if t.mode&ModeAltScreen != 0 {
+		t.clearAll()
+		t.swapScreen()
+		t.restoreCursor()
+	}
+	x, y := t.cur.X, t.cur.Y
+	t.cur = t.defaultCursor()
+	t.resetTabs()
+	t.top, t.bottom = 0, t.rows-1
+	t.mode = ModeWrap
+	t.csi.reset()
+	t.str.reset()
+	t.state = t.parse
+	t.moveTo(x, y)
+	t.saveCursor()
+}
+
+func (t *State) resetTabs() {
+	for i := range t.tabs {
+		t.tabs[i] = false
+	}
+	for i := tabspaces; i < len(t.tabs); i += tabspaces {
+		t.tabs[i] = true
+	}
 }
 
 // resize changes the size of both screens. The main screen's text is wrapped

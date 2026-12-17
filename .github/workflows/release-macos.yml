@@ -68,6 +68,13 @@ jobs:
           security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kcpass" "$keychain" >/dev/null
           rm -f "$RUNNER_TEMP/cert.p12"
+          # codesign looks up the certificate chain in the search list only,
+          # even with --keychain, so the keychain has to be on it.
+          searchlist=("$keychain")
+          while IFS= read -r k; do
+            searchlist+=("$k")
+          done < <(security list-keychains -d user | sed -E 's/^ *"(.*)"$/\1/')
+          security list-keychains -d user -s "${searchlist[@]}"
           # A self-signed certificate is listed as not trusted; codesign
           # signs with it all the same. Sign by hash, not by name.
           identity=$(security find-identity -p codesigning "$keychain" | awk '/^ *1\)/ {print $2; exit}')

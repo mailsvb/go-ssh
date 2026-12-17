@@ -40,9 +40,11 @@ mac-app: mac
 
 # Signs go-ssh.app with a code-signing certificate from the keychain, such as
 # a self-signed one (see docs/building.md#releasing-macos). MAC_IDENTITY is
-# its name or SHA-1 hash; MAC_KEYCHAIN optionally names the keychain that
-# holds it, if that is not in the search list. No hardened runtime: that only matters for
-# notarization, which a self-signed certificate cannot get.
+# its name or SHA-1 hash; MAC_KEYCHAIN optionally names the keychain to take
+# it from. That keychain must be in the search list too (security
+# list-keychains), or codesign may not find the certificate chain. No hardened
+# runtime: that only matters for notarization, which a self-signed certificate
+# cannot get.
 MAC_IDENTITY ?=
 MAC_KEYCHAIN ?=
 CODESIGN     = codesign --force --timestamp=none --sign "$(MAC_IDENTITY)" $(if $(MAC_KEYCHAIN),--keychain "$(MAC_KEYCHAIN)")

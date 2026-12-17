@@ -99,8 +99,9 @@ self-signed one shows as not trusted, which codesign doesn't mind):
 make mac-release VERSION=0.2.0 MAC_IDENTITY="go-ssh Self-Signed"
 ```
 
-`MAC_KEYCHAIN=<path>` picks a keychain outside the search list, `BUILD`
-sets `CFBundleVersion`. `make mac-sign` and `make mac-dmg` are the steps on
+`MAC_KEYCHAIN=<path>` takes the identity from that keychain, which must also
+be in the search list (`security list-keychains`); `BUILD` sets
+`CFBundleVersion`. `make mac-sign` and `make mac-dmg` are the steps on
 their own.
 
 ## Sideloading onto an iPhone

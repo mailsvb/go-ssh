@@ -311,8 +311,13 @@ func (t *State) reset() {
 	}
 	t.top = 0
 	t.bottom = t.rows - 1
+	if t.mode&ModeAltScreen != 0 {
+		// Go back to the main screen and leave the alternate one blank.
+		t.clearAll()
+		t.swapScreen()
+	}
 	t.mode = ModeWrap
-	t.clear(0, 0, t.rows-1, t.cols-1)
+	t.clearAll()
 	t.moveTo(0, 0)
 }
 

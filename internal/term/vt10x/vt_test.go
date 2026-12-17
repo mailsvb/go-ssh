@@ -110,3 +110,25 @@ func TestScrollOutClearAndResize(t *testing.T) {
 		t.Fatalf("after resize: %q", got)
 	}
 }
+
+func TestReset(t *testing.T) {
+	for _, size := range [][2]int{{20, 4}, {4, 20}} {
+		cols, rows := size[0], size[1]
+		fill := strings.Repeat("x", cols*rows)
+		for _, c := range []struct{ name, in string }{
+			{"main screen", fill},
+			{"alternate screen", fill + "\x1b[?1049h\x1b[H" + fill},
+		} {
+			term := New(WithSize(cols, rows))
+			term.Write([]byte(c.in + "\x1bc"))
+			blank := strings.Repeat("|", rows-1)
+			checkScreen(t, c.name, term, blank, 0, 0)
+			if term.Mode()&ModeAltScreen != 0 {
+				t.Errorf("%s: still on the alternate screen", c.name)
+			}
+			// The other screen must not hold old text either.
+			term.Write([]byte("\x1b[?1049h"))
+			checkScreen(t, c.name+", other screen", term, blank, 0, 0)
+		}
+	}
+}

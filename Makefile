@@ -18,7 +18,7 @@ MOBILE_ICON := assets/appicon-mobile.png
 IOS_ASSETS  := packaging/ios/Assets.xcassets
 WINRES      ?= go run github.com/tc-hib/go-winres@v0.3.3
 
-.PHONY: all mac mac-app mac-sign mac-dmg mac-release windows ios ios-install ios-sim android icons test run clean
+.PHONY: all mac mac-app mac-sign mac-dmg mac-release windows windows-release winres ios ios-install ios-sim android icons test run clean
 
 all: mac windows
 
@@ -39,7 +39,7 @@ mac-app: mac
 	cp $(DIST)/$(APP)-darwin-arm64 $(DIST)/$(APP).app/Contents/MacOS/$(APP)
 
 # Signs go-ssh.app with a code-signing certificate from the keychain, such as
-# a self-signed one (see docs/building.md#releasing-macos). MAC_IDENTITY is
+# a self-signed one (see docs/building.md#macos-signing). MAC_IDENTITY is
 # its name or SHA-1 hash; MAC_KEYCHAIN optionally names the keychain to take
 # it from. That keychain must be in the search list too (security
 # list-keychains), or codesign may not find the certificate chain. No hardened
@@ -67,7 +67,7 @@ mac-dmg: mac-sign
 	codesign --verify --strict --verbose=2 $(MAC_DMG)
 
 # The macOS release: signed app and disk image. The GitHub workflow
-# .github/workflows/release-macos.yml runs this with VERSION and BUILD set.
+# .github/workflows/release.yml runs this with VERSION and BUILD set.
 mac-release: mac-dmg
 	@echo "Built $(MAC_DMG)"
 
@@ -75,6 +75,23 @@ mac-release: mac-dmg
 # The icon comes from rsrc_windows_*.syso, which go build links on its own.
 windows:
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS) -H windowsgui" -o $(DIST)/$(APP)-windows-amd64.exe .
+
+# Windows icon and version resources (rsrc_windows_*.syso) for VERSION.
+# `make icons` runs it too; the files it writes are committed.
+winres:
+	$(WINRES) simply --arch amd64,arm64 --out rsrc --icon $(ICON) --manifest none \
+		--product-version $(VERSION) --file-version $(VERSION) \
+		--product-name $(APP) --file-description $(APP) --original-filename $(APP).exe
+
+# The Windows release: the x86_64 .exe with VERSION in its file properties.
+# The GitHub workflow .github/workflows/release.yml runs this with VERSION
+# set. It rewrites the committed rsrc_windows_*.syso with that version; after
+# a local run, `git checkout -- rsrc_windows_*.syso` restores them.
+WIN_EXE := $(DIST)/$(APP)-$(VERSION)-windows-amd64.exe
+windows-release: winres
+	$(MAKE) windows
+	cp $(DIST)/$(APP)-windows-amd64.exe $(WIN_EXE)
+	@echo "Built $(WIN_EXE)"
 
 # Mobile builds (APPID: see the top).
 IOS_MIN := 15.0
@@ -171,9 +188,7 @@ icons:
 	done
 	iconutil -c icns -o packaging/macos/AppIcon.icns $(ICONSET)
 	cp $(MOBILE_ICON) $(IOS_ASSETS)/AppIcon.appiconset/AppIcon.png
-	$(WINRES) simply --arch amd64,arm64 --out rsrc --icon $(ICON) --manifest none \
-		--product-version $(VERSION) --file-version $(VERSION) \
-		--product-name $(APP) --file-description $(APP) --original-filename $(APP).exe
+	$(MAKE) winres
 
 test:
 	go vet ./...

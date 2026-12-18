@@ -1,8 +1,12 @@
-# Builds go-ssh.app for Apple Silicon, signs it with the self-signed
-# certificate from the repository secrets, and publishes it as a disk image
-# in a GitHub release v<version>. Started by hand: Actions › Release macOS ›
-# Run workflow. See docs/building.md#releasing-macos.
-name: Release macOS
+# Builds go-ssh for macOS and Windows and publishes both in one GitHub
+# release v<version>:
+# - macOS: go-ssh.app for Apple Silicon, signed with the self-signed
+#   certificate from the repository secrets, as a disk image
+# - Windows: the x86_64 .exe, cross-compiled, with the version in its file
+#   properties
+# The release is created only once both builds have passed. Started by hand:
+# Actions › Release › Run workflow. See docs/building.md#releasing.
+name: Release
 
 on:
   workflow_dispatch:
@@ -20,15 +24,15 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-macos
+  group: release
   cancel-in-progress: false
 
+env:
+  VERSION: ${{ inputs.version }}
+
 jobs:
-  release:
-    runs-on: macos-15
-    env:
-      VERSION: ${{ inputs.version }}
-      GH_TOKEN: ${{ github.token }}
+  check:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
@@ -43,6 +47,12 @@ jobs:
             exit 1
           fi
 
+  macos:
+    needs: check
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -56,7 +66,7 @@ jobs:
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
         run: |
           if [[ -z $MACOS_CERT_P12 ]]; then
-            echo "::error::secret MACOS_CERT_P12 is not set (see docs/building.md#releasing-macos)"
+            echo "::error::secret MACOS_CERT_P12 is not set (see docs/building.md#releasing)"
             exit 1
           fi
           keychain="$RUNNER_TEMP/signing.keychain-db"
@@ -88,11 +98,60 @@ jobs:
       - name: Build and sign
         run: make mac-release VERSION="$VERSION" BUILD="${{ github.run_number }}"
 
-      - name: Checksum
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: dist/go-ssh-${{ inputs.version }}-macos-arm64.dmg
+          if-no-files-found: error
+
+      - name: Remove the keychain
+        if: always()
+        run: |
+          [[ -n ${MAC_KEYCHAIN:-} ]] && security delete-keychain "$MAC_KEYCHAIN" || true
+          rm -f "$RUNNER_TEMP/cert.p12"
+
+  # Gio's Windows backend is pure Go, so the .exe cross-compiles; `make test`
+  # runs on the macOS job, this one vets the Windows-only code.
+  windows:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Vet for Windows
+        run: GOOS=windows GOARCH=amd64 go vet ./...
+
+      - name: Build
+        run: make windows-release VERSION="$VERSION"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: dist/go-ssh-${{ inputs.version }}-windows-amd64.exe
+          if-no-files-found: error
+
+  publish:
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
         run: |
           cd dist
-          shasum -a 256 "go-ssh-$VERSION-macos-arm64.dmg" > "go-ssh-$VERSION-macos-arm64.dmg.sha256"
-          cat "go-ssh-$VERSION-macos-arm64.dmg.sha256"
+          for f in "go-ssh-$VERSION-macos-arm64.dmg" "go-ssh-$VERSION-windows-amd64.exe"; do
+            sha256sum "$f" > "$f.sha256"
+            cat "$f.sha256"
+          done
 
       - name: Publish the release
         env:
@@ -101,7 +160,7 @@ jobs:
           cat > "$RUNNER_TEMP/notes.md" <<'EOF'
           ## Install on macOS (Apple Silicon)
 
-          Open the disk image and drag **go-ssh** onto **Applications**.
+          Download the `.dmg`, open it and drag **go-ssh** onto **Applications**.
 
           The app is signed with a self-signed certificate, so macOS blocks
           it on the first launch. Open **System Settings › Privacy & Security**
@@ -109,20 +168,24 @@ jobs:
           `xattr -dr com.apple.quarantine /Applications/go-ssh.app` once.
           Updates replace the app in place; your connections stay.
 
+          ## Install on Windows (x64)
+
+          Download the `.exe` and run it; there is no installer. It is not
+          code-signed, so SmartScreen may show "Windows protected your PC" on
+          the first start: click **More info › Run anyway**. To update,
+          put the new .exe in place of the old one; your connections stay.
+
           EOF
           flags=()
           [[ $PRERELEASE == true ]] && flags+=(--prerelease)
           gh release create "v$VERSION" \
             "dist/go-ssh-$VERSION-macos-arm64.dmg" \
             "dist/go-ssh-$VERSION-macos-arm64.dmg.sha256" \
+            "dist/go-ssh-$VERSION-windows-amd64.exe" \
+            "dist/go-ssh-$VERSION-windows-amd64.exe.sha256" \
+            --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "go-ssh $VERSION" \
             --notes-file "$RUNNER_TEMP/notes.md" \
             --generate-notes \
             "${flags[@]}"
-
-      - name: Remove the keychain
-        if: always()
-        run: |
-          [[ -n ${MAC_KEYCHAIN:-} ]] && security delete-keychain "$MAC_KEYCHAIN" || true
-          rm -f "$RUNNER_TEMP/cert.p12"

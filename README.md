@@ -137,6 +137,14 @@ xattr -dr com.apple.quarantine /Applications/go-ssh.app
 Updates replace the app in place. Since every release carries the same
 signature, macOS keeps its file and network permissions across updates.
 
+### Install on Windows
+
+Download `go-ssh-<version>-windows-amd64.exe` from
+[Releases](https://github.com/mailsvb/go-ssh/releases) and run it; there is
+no installer. The .exe is not code-signed, so SmartScreen may show "Windows
+protected your PC" on the first start: click **More info › Run anyway**.
+To update, put the new .exe in place of the old one.
+
 ### Build from source
 
 Requires **Go 1.27+**. The macOS build also needs the Xcode command line tools.
@@ -163,7 +171,7 @@ iOS, Android and the app icons are covered in the [build guide](docs/building.md
 
 | Guide | What's inside |
 |---|---|
-| [Building](docs/building.md) | All `make` targets, app icons, macOS releases, sideloading onto an iPhone |
+| [Building](docs/building.md) | All `make` targets, app icons, releases, sideloading onto an iPhone |
 | [Using go-ssh](docs/usage.md) | Tabs, scrollback, keyboard, mouse, phones and tablets |
 | [Files panel](docs/files-panel.md) | Directory tracking, transfers, the editor, root shells |
 | [SSH keys](docs/ssh-keys.md) | Key formats, key login, Setup SSH login |

@@ -10,6 +10,7 @@ make mac       # dist/go-ssh-darwin-arm64
 make mac-app   # dist/go-ssh.app (bundle around the arm64 binary)
 make mac-release MAC_IDENTITY="go-ssh Self-Signed"  # signed app + dist/go-ssh-<VERSION>-macos-arm64.dmg
 make windows   # dist/go-ssh-windows-amd64.exe (cross-compiles from macOS)
+make windows-release VERSION=0.2.0  # dist/go-ssh-<VERSION>-windows-amd64.exe with the version in its properties
 make ios-sim   # dist/ios-sim/go-ssh.app for the iOS Simulator (Apple Silicon)
 make ios       # dist/ios/go-ssh.app + dist/go-ssh.ipa, signed for an iPhone
 make ios-install DEVICE="<iPhone>"  # install and start it (see Sideloading)
@@ -40,20 +41,30 @@ The generated files are committed, so the builds themselves need none of
 these tools. The bare `dist/go-ssh-darwin-arm64` binary carries no icon:
 a plain macOS executable has no place for one, so use `make mac-app`.
 
-## Releasing (macOS)
+## Releasing
 
-Releases are built on GitHub by the **Release macOS** workflow
-(`.github/workflows/release-macos.yml`). It tests, builds `go-ssh.app` for
-Apple Silicon, signs app and disk image with a self-signed certificate, and
-publishes `go-ssh-<version>-macos-arm64.dmg` with its SHA-256 as release
-`v<version>`. The tag is created by the release; nothing is committed.
+Releases are built on GitHub by the **Release** workflow
+(`.github/workflows/release.yml`), for macOS and Windows in one run:
+
+- macOS: tests, builds `go-ssh.app` for Apple Silicon, signs app and disk
+  image with a self-signed certificate:
+  `go-ssh-<version>-macos-arm64.dmg`
+- Windows: vets the Windows code and cross-compiles the x86_64 .exe, with
+  the version in its file properties: `go-ssh-<version>-windows-amd64.exe`
+  (not code-signed, see the README)
+
+Both run in parallel. Only when both have passed does a last job publish
+the two files, each with its SHA-256, as release `v<version>`. The tag is
+created by the release; nothing is committed.
+
+### macOS signing
 
 A self-signed certificate doesn't get past Gatekeeper (users approve the app
 once, see the README), but it gives every release the same identity, so
 macOS keeps the app's permissions across updates. Use the same certificate
 for every release.
 
-### The certificate (once)
+#### The certificate (once)
 
 Either in Keychain Access › Certificate Assistant › Create a Certificate:
 name `go-ssh Self-Signed`, Identity Type *Self-Signed Root*, Certificate
@@ -75,7 +86,7 @@ openssl pkcs12 -export -legacy -inkey key.pem -in cert.pem -name "go-ssh Self-Si
 read the newer .p12 encryption. Keep the .p12 and its password somewhere
 safe and delete `key.pem`.
 
-### The secrets (once)
+#### The secrets (once)
 
 In the repository's Settings › Secrets and variables › Actions, add:
 
@@ -84,10 +95,12 @@ In the repository's Settings › Secrets and variables › Actions, add:
 
 ### A release
 
-Actions › **Release macOS** › Run workflow, enter the version without the
+Actions › **Release** › Run workflow, enter the version without the
 `v` (`0.2.0`, or `0.2.0-rc.1` with *pre-release* ticked). The run fails
 early if the version is malformed or its tag exists. The bundle's
-`CFBundleVersion` is the workflow's run number.
+`CFBundleVersion` is the workflow's run number. If either build fails,
+nothing is published; fix it and run the workflow again with the same
+version.
 
 ### Locally
 
@@ -103,6 +116,16 @@ make mac-release VERSION=0.2.0 MAC_IDENTITY="go-ssh Self-Signed"
 be in the search list (`security list-keychains`); `BUILD` sets
 `CFBundleVersion`. `make mac-sign` and `make mac-dmg` are the steps on
 their own.
+
+The Windows half:
+
+```bash
+make windows-release VERSION=0.2.0
+```
+
+It writes the version into `rsrc_windows_*.syso` (`make winres`), which are
+committed with the default version; restore them afterwards with
+`git checkout -- rsrc_windows_*.syso`.
 
 ## Sideloading onto an iPhone
 

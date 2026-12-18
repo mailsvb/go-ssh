@@ -1,5 +1,5 @@
-# Vets and tests every push to main, on the same runner as the release
-# (release-macos.yml).
+# Vets and tests every push to main, on the same runner as the macOS release
+# build (release.yml), and checks that the Windows build still compiles.
 name: Test
 
 on:
@@ -26,3 +26,9 @@ jobs:
 
       - name: Test
         run: make test
+
+      - name: Vet for Windows
+        run: GOOS=windows GOARCH=amd64 go vet ./...
+
+      - name: Build for Windows
+        run: make windows

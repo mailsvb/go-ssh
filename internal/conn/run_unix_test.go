@@ -245,3 +245,36 @@ func TestRunErrors(t *testing.T) {
 		t.Errorf("closed: %v", err)
 	}
 }
+
+func TestSendKeys(t *testing.T) {
+	ctx := context.Background()
+	cn, _ := openShell(t, "bash", "--norc")
+	if _, err := cn.SendKeys(ctx, "q", nil, time.Second); !errors.Is(err, ErrNoCommand) {
+		t.Errorf("without a command: %v", err)
+	}
+	if _, err := cn.SendKeys(ctx, "", []string{"hyper"}, time.Second); err == nil || !strings.Contains(err.Error(), "unknown key") {
+		t.Errorf("unknown key: %v", err)
+	}
+
+	r, err := cn.Run(ctx, "sh -c 'read x; echo got $x'", time.Second)
+	if err != nil || r.State != RunRunning {
+		t.Fatalf("read: %+v, %v", r, err)
+	}
+	if _, err := cn.SendKeys(ctx, "", []string{"hyper"}, time.Second); err == nil || !cn.Running() {
+		t.Fatalf("unknown key while running: %v", err)
+	}
+	r, err = cn.SendKeys(ctx, "hi", []string{"enter"}, 10*time.Second)
+	if err != nil || r.State != RunExited || r.ExitCode != 0 || !strings.HasSuffix(r.Output, "got hi") {
+		t.Fatalf("after keys: %+v, %v", r, err)
+	}
+
+	// A program that turns on application cursor keys gets them.
+	r, err = cn.Run(ctx, `sh -c 'printf "\033[?1h"; IFS= read -r x; printf "%s" "$x" | od -An -tx1'`, time.Second)
+	if err != nil || r.State != RunRunning {
+		t.Fatalf("read: %+v, %v", r, err)
+	}
+	r, err = cn.SendKeys(ctx, "", []string{"up", "enter"}, 10*time.Second)
+	if err != nil || r.State != RunExited || !strings.Contains(strings.Join(strings.Fields(r.Output), " "), "1b 4f 41") {
+		t.Fatalf("app cursor: %+v, %v", r, err)
+	}
+}

@@ -129,7 +129,7 @@ func TestTools(t *testing.T) {
 	}
 
 	lt, err := cs.ListTools(t.Context(), nil)
-	if err != nil || len(lt.Tools) != 6 {
+	if err != nil || len(lt.Tools) != 7 {
 		t.Fatalf("tools: %+v, %v", lt, err)
 	}
 	if got := ok("list_connections", nil); !strings.Contains(got, `"id":"1"`) || !strings.Contains(got, `"name":"web"`) || strings.Contains(got, "pw") {
@@ -156,6 +156,14 @@ func TestTools(t *testing.T) {
 		t.Errorf("status: %q", got)
 	}
 	fails("no command", "interrupt_command", args{"connection": e.id})
+	fails("no command", "send_keys", args{"connection": e.id, "text": "q"})
+	if got := ok("run_command", args{"connection": e.id, "command": "read -p 'name? ' x; echo hello $x", "wait_seconds": 1}); got != "[still running, output so far; use command_status or interrupt_command]\nname?" {
+		t.Errorf("question: %q", got)
+	}
+	fails("unknown key", "send_keys", args{"connection": e.id, "keys": []string{"hyper"}})
+	if got := ok("send_keys", args{"connection": e.id, "text": "ann", "keys": []string{"enter"}}); got != "[exit code 0]\nname? ann\nhello ann" {
+		t.Errorf("send_keys: %q", got)
+	}
 	// Ctrl-C only gives an exit code once the program runs: a shell that is
 	// still about to start it goes back to its prompt instead.
 	got := ok("run_command", args{"connection": e.id, "command": "sh -c 'echo up; exec sleep 60'", "wait_seconds": 0})

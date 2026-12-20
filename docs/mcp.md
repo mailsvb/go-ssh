@@ -60,6 +60,7 @@ path** replaces it at once; the old URL then stops working.
 | `run_command` | Runs a command in the terminal and returns its output and exit code. Waits 30 seconds unless told otherwise, at most 10 minutes. |
 | `command_status` | Waits for a command that takes longer, and returns its output. |
 | `interrupt_command` | Presses Ctrl-C. |
+| `send_keys` | Types text and presses keys, such as `q` or Enter, while a command of the agent runs. |
 | `upload_file` | Writes a file on the server. Replaces an existing one only when asked to. |
 | `download_file` | Reads a file from the server. |
 
@@ -71,6 +72,9 @@ agent works as root too. If a command asks for something, such as a password,
 you can type it.
 
 - One command runs at a time in each tab.
+- When a command waits for input, such as a pager or a yes/no question, the
+  agent can answer it with `send_keys`. This works only while a command the
+  agent started is running, never at your prompt or in a program you opened.
 - go-ssh refuses to type when another program has the terminal, such as
   `vim`, `less` or a script. The same goes for `ssh` to another server or
   `docker exec` inside the tab.

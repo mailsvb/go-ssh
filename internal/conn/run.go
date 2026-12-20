@@ -303,6 +303,33 @@ func (cn *Conn) Interrupt(ctx context.Context, wait time.Duration) (RunResult, e
 	return cn.Wait(ctx, wait)
 }
 
+// SendKeys types text and then presses keys (see KeyNames) while a command of
+// Run is running, and waits up to wait for it to end. Nothing is sent if a key
+// is unknown.
+func (cn *Conn) SendKeys(ctx context.Context, text string, keys []string, wait time.Duration) (RunResult, error) {
+	cn.mu.Lock()
+	c, sh, tap := cn.last, cn.shell, cn.tap
+	cn.mu.Unlock()
+	if c == nil || c.ended() {
+		if _, err := encodeKeys(text, keys, false); err != nil {
+			return RunResult{}, err
+		}
+		return RunResult{}, ErrNoCommand
+	}
+	em := replay(tap, c)
+	var s term.Snapshot
+	em.Snapshot(&s, 0)
+	em.Close()
+	b, err := encodeKeys(text, keys, s.AppCursor)
+	if err != nil {
+		return RunResult{}, err
+	}
+	if _, err := sh.Write(b); err != nil {
+		return RunResult{}, err
+	}
+	return cn.Wait(ctx, wait)
+}
+
 // Running reports whether a command of Run is under way.
 func (cn *Conn) Running() bool {
 	cn.mu.Lock()
@@ -313,15 +340,8 @@ func (cn *Conn) Running() bool {
 // plainOutput renders the output of c the way a terminal shows it, which
 // resolves colors, carriage returns and cursor movement, and returns the text.
 func plainOutput(tap *shellTap, c *command) string {
-	head, tail, cut := tap.output(c)
-	em := term.New(io.Discard, max(c.cols, 1), max(c.rows, 1))
+	em := replay(tap, c)
 	defer em.Close()
-	em.Write(head)
-	if cut > 0 {
-		// End a sequence that was cut, and its colors.
-		fmt.Fprintf(em, "\x1b\\\x1b[0m\r\n[… %d bytes left out …]\r\n", cut)
-	}
-	em.Write(tail)
 	var b strings.Builder
 	em.WriteText(&b)
 	out := strings.TrimRight(b.String(), "\n")
@@ -329,6 +349,19 @@ func plainOutput(tap *shellTap, c *command) string {
 		out = strings.TrimRight(out[:strings.LastIndexByte(out, '\n')+1], "\n")
 	}
 	return cutMiddle(out)
+}
+
+// replay returns a terminal that has shown the output of c. Close it.
+func replay(tap *shellTap, c *command) *term.Terminal {
+	head, tail, cut := tap.output(c)
+	em := term.New(io.Discard, max(c.cols, 1), max(c.rows, 1))
+	em.Write(head)
+	if cut > 0 {
+		// End a sequence that was cut, and its colors.
+		fmt.Fprintf(em, "\x1b\\\x1b[0m\r\n[… %d bytes left out …]\r\n", cut)
+	}
+	em.Write(tail)
+	return em
 }
 
 // atPrompt reports whether the cursor is behind what looks like a shell

@@ -24,11 +24,12 @@ const (
 	defaultWait   = 30 * time.Second
 	maxWait       = 10 * time.Minute
 	interruptWait = 5 * time.Second
+	keysWait      = 5 * time.Second
 )
 
 const instructions = `go-ssh is an SSH client with a window that the user is looking at. These tools use the SSH connections the user has open in it. Call list_connections first to get the ids.
 
-run_command types the command into the terminal of that connection, in the shell session the user sees and can type into. The working directory, variables and the user (for example a root shell) carry over from one command to the next, and from what the user did there. Only one command runs at a time per connection. Avoid full-screen and interactive programs (vim, less, top); use options such as --no-pager and -y. If a command asks for a password, the user can type it in the terminal.`
+run_command types the command into the terminal of that connection, in the shell session the user sees and can type into. The working directory, variables and the user (for example a root shell) carry over from one command to the next, and from what the user did there. Only one command runs at a time per connection. Avoid full-screen and interactive programs (vim, less, top); use options such as --no-pager and -y. If a command of run_command still waits for input, such as a pager or a question, answer it with send_keys. If a command asks for a password, the user can type it in the terminal.`
 
 // tools implements the MCP tools.
 type tools struct {
@@ -61,6 +62,12 @@ func (t *tools) server() *mcp.Server {
 		Name:        "interrupt_command",
 		Description: "Press Ctrl-C in the terminal while a command started with run_command is running.",
 	}, t.interrupt)
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "send_keys",
+		Description: "Type text and press keys in the terminal while a command started with run_command is running, " +
+			"for example q to leave a pager, y and enter to answer a question, or space to page on. " +
+			"Returns the output as command_status does.",
+	}, t.sendKeys)
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "upload_file",
 		Description: "Write a file on the server of a connection, up to 10 MiB. It is written as the login user, also when the terminal is in a root shell. " +
@@ -152,6 +159,28 @@ func (t *tools) interrupt(ctx context.Context, _ *mcp.CallToolRequest, in interr
 		return nil, nil, err
 	}
 	res, err := o.Conn.Interrupt(ctx, interruptWait)
+	return runResult(res, err)
+}
+
+type sendKeysIn struct {
+	Connection string   `json:"connection" jsonschema:"id of the connection"`
+	Text       string   `json:"text,omitempty" jsonschema:"text to type as it is; a line break is Enter"`
+	Keys       []string `json:"keys,omitempty" jsonschema:"keys to press after the text, in order: enter, tab, escape, backspace, space, delete, up, down, left, right, home, end, page_up, page_down, f1 to f12, ctrl-a to ctrl-z"`
+	Wait       *int     `json:"wait_seconds,omitempty" jsonschema:"how long to wait for the command to end, 0 to 600, default 5"`
+}
+
+func (t *tools) sendKeys(ctx context.Context, _ *mcp.CallToolRequest, in sendKeysIn) (*mcp.CallToolResult, any, error) {
+	o, err := t.find(in.Connection)
+	if err != nil {
+		return nil, nil, err
+	}
+	wait := keysWait
+	if in.Wait != nil {
+		if wait, err = waitTime(in.Wait); err != nil {
+			return nil, nil, err
+		}
+	}
+	res, err := o.Conn.SendKeys(ctx, in.Text, in.Keys, wait)
 	return runResult(res, err)
 }
 

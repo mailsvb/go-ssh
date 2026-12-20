@@ -11,6 +11,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
+	"gioui.org/unit"
 )
 
 // Small vector icons, drawn at the origin into an s×s pixel square. The Go
@@ -291,5 +292,113 @@ func shieldIcon(gtx layout.Context, s int, c color.NRGBA) {
 		p.MoveTo(f32.Pt(f*0.33, f*0.5))
 		p.LineTo(f32.Pt(f*0.46, f*0.63))
 		p.LineTo(f32.Pt(f*0.68, f*0.37))
+	})
+}
+
+// playIcon is a filled triangle pointing right: "connect".
+func playIcon(gtx layout.Context, s int, c color.NRGBA) {
+	f := float32(s)
+	fillPath(gtx, c, func(p *clip.Path) {
+		p.MoveTo(f32.Pt(f*0.3, f*0.17))
+		p.LineTo(f32.Pt(f*0.84, f*0.5))
+		p.LineTo(f32.Pt(f*0.3, f*0.83))
+		p.Close()
+	})
+}
+
+// gridIcon is four rounded squares: "cards".
+func gridIcon(gtx layout.Context, s int, c color.NRGBA) {
+	f := float32(s)
+	rad := max(1, gtx.Dp(1.5))
+	for _, o := range [][2]float32{{0.1, 0.1}, {0.56, 0.1}, {0.1, 0.56}, {0.56, 0.56}} {
+		r := rectI(f*o[0], f*o[1], f*(o[0]+0.34), f*(o[1]+0.34))
+		paint.FillShape(gtx.Ops, c, clip.Stroke{Path: clip.UniformRRect(r, rad).Path(gtx.Ops), Width: iconStroke(gtx)}.Op())
+	}
+}
+
+// listIcon is three bullets with lines: "list".
+func listIcon(gtx layout.Context, s int, c color.NRGBA) {
+	f := float32(s)
+	d := f * 0.12
+	for _, y := range []float32{0.22, 0.5, 0.78} {
+		paint.FillShape(gtx.Ops, c, clip.Ellipse(rectI(f*0.08, f*y-d/2, f*0.08+d, f*y+d/2)).Op(gtx.Ops))
+	}
+	strokePath(gtx, iconStroke(gtx), c, func(p *clip.Path) {
+		for _, y := range []float32{0.22, 0.5, 0.78} {
+			p.MoveTo(f32.Pt(f*0.34, f*y))
+			p.LineTo(f32.Pt(f*0.92, f*y))
+		}
+	})
+}
+
+// searchIcon is a magnifying glass.
+func searchIcon(gtx layout.Context, s int, c color.NRGBA) {
+	f := float32(s)
+	ctr := f32.Pt(f*0.42, f*0.42)
+	r := f * 0.28
+	strokePath(gtx, iconStroke(gtx), c, func(p *clip.Path) {
+		p.MoveTo(ctr.Add(f32.Pt(r, 0)))
+		p.ArcTo(ctr, ctr, 2*math.Pi)
+		p.Close()
+		p.MoveTo(f32.Pt(f*0.63, f*0.63))
+		p.LineTo(f32.Pt(f*0.9, f*0.9))
+	})
+}
+
+// lockIcon is a padlock: "password".
+func lockIcon(gtx layout.Context, s int, c color.NRGBA) {
+	f := float32(s)
+	w := iconStroke(gtx)
+	paint.FillShape(gtx.Ops, c, clip.Stroke{
+		Path:  clip.UniformRRect(rectI(f*0.18, f*0.44, f*0.82, f*0.92), max(1, gtx.Dp(1.5))).Path(gtx.Ops),
+		Width: w,
+	}.Op())
+	strokePath(gtx, w, c, func(p *clip.Path) {
+		p.MoveTo(f32.Pt(f*0.32, f*0.44))
+		p.LineTo(f32.Pt(f*0.32, f*0.3))
+		p.QuadTo(f32.Pt(f*0.32, f*0.08), f32.Pt(f*0.5, f*0.08))
+		p.QuadTo(f32.Pt(f*0.68, f*0.08), f32.Pt(f*0.68, f*0.3))
+		p.LineTo(f32.Pt(f*0.68, f*0.44))
+	})
+}
+
+// dashedRRect draws a dashed rounded border of size sz: dashes along the
+// straight edges, solid corners.
+func dashedRRect(gtx layout.Context, sz image.Point, radius unit.Dp, width unit.Dp, c color.NRGBA) {
+	r := float32(clampRadius(gtx.Dp(radius), sz))
+	w := float32(gtx.Dp(width))
+	dash, gap := float32(gtx.Dp(6)), float32(gtx.Dp(5))
+	x0, y0 := w/2, w/2
+	x1, y1 := float32(sz.X)-w/2, float32(sz.Y)-w/2
+	strokePath(gtx, w, c, func(p *clip.Path) {
+		edge := func(from, to f32.Point) {
+			d := to.Sub(from)
+			n := float32(math.Hypot(float64(d.X), float64(d.Y)))
+			if n <= 0 {
+				return
+			}
+			u := d.Mul(1 / n)
+			// Center the pattern on the edge.
+			k := float32(math.Floor(float64((n + gap) / (dash + gap))))
+			off := (n - (k*(dash+gap) - gap)) / 2
+			for t := off; t+dash <= n+0.5; t += dash + gap {
+				p.MoveTo(from.Add(u.Mul(t)))
+				p.LineTo(from.Add(u.Mul(min(t+dash, n))))
+			}
+		}
+		corner := func(start, ctr f32.Point) {
+			p.MoveTo(start)
+			p.ArcTo(ctr, ctr, math.Pi/2)
+		}
+		edge(f32.Pt(x0+r, y0), f32.Pt(x1-r, y0))
+		edge(f32.Pt(x1, y0+r), f32.Pt(x1, y1-r))
+		edge(f32.Pt(x1-r, y1), f32.Pt(x0+r, y1))
+		edge(f32.Pt(x0, y1-r), f32.Pt(x0, y0+r))
+		if r > 0 {
+			corner(f32.Pt(x1-r, y0), f32.Pt(x1-r, y0+r))
+			corner(f32.Pt(x1, y1-r), f32.Pt(x1-r, y1-r))
+			corner(f32.Pt(x0+r, y1), f32.Pt(x0+r, y1-r))
+			corner(f32.Pt(x0, y0+r), f32.Pt(x0+r, y0+r))
+		}
 	})
 }

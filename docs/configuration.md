@@ -105,9 +105,12 @@ After [Setup SSH login](ssh-keys.md#setup-ssh-login), an entry holds both:
 compatibility. Such an entry logs in with the key and only falls back to the
 password if the server refuses the key.
 
-Entries are identified by `user` + `host` + `port`. To delete one, open
-**Saved connections**, press the bin next to the entry and confirm. With
-sync on, the deletion reaches the other devices too.
+Entries are identified by `user` + `host` + `port`. To delete one, press the
+bin on its card (or **Delete** in its editor) and confirm. With sync on, the
+deletion reaches the other devices too.
+
+`view: list` or `view: cards` is how the [connect screen](usage.md#connect-screen)
+shows the connections; it is synced.
 
 The `sync:` block holds the settings for [syncing connections](sync.md), the
 `mcp:` block those of the [MCP server](mcp.md#settings-in-the-config-file).

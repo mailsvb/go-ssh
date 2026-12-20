@@ -3,7 +3,6 @@ package ui
 import (
 	"errors"
 	"image"
-	"strconv"
 	"testing"
 	"time"
 
@@ -25,6 +24,8 @@ type testScreen struct {
 	a   *App
 	r   input.Router
 	now time.Time
+	// noStore makes open connect without storing the login.
+	noStore bool
 }
 
 func newTestScreen(t *testing.T, list ...config.Connection) *testScreen {
@@ -73,7 +74,7 @@ func TestSettingsMenu(t *testing.T) {
 	}
 	const left, right = 270 + 32 + 10, 730 - 32 - 10 // inside the 460 wide card
 
-	s.find(t, "gear", right, at(settingsList))
+	s.find(t, "gear", 1000-28-19, at(settingsList)) // top right of the dashboard
 	s.find(t, "security button", 500, at(settingsSecurity))
 	s.a.crypto.set(sshclient.Modern())
 	s.find(t, "back arrow", left, at(settingsList))
@@ -133,101 +134,33 @@ func TestSyncFailureShown(t *testing.T) {
 	}
 }
 
-func TestAliasForm(t *testing.T) {
-	web := config.Connection{Alias: "web", Host: "h", Port: 22, User: "u", Password: "p"}
-	other := config.Connection{Host: "o", Port: 22, User: "u", Password: "p"}
-	s := newTestScreen(t, web, other)
-	f := s.a.form
-	if it := f.saved.items; len(it) != 2 || it[0] != "web" || it[1] != "u@o:22" {
-		t.Fatalf("list: %q", it)
-	}
-
-	// typed by hand: an empty field says nothing about the alias
-	e := web
-	applyAlias(&e, "", f.picked)
-	if e.Alias != "web" {
-		t.Error("alias lost without picking the connection")
-	}
-	if err := f.fill(web); err != nil || f.alias.Text() != "web" {
-		t.Fatalf("fill: %v %q", err, f.alias.Text())
-	}
-	applyAlias(&e, "www", f.picked)
-	if e.Alias != "www" {
-		t.Errorf("rename: %q", e.Alias)
-	}
-	applyAlias(&e, "", f.picked)
-	if e.Alias != "" {
-		t.Errorf("clear: %q", e.Alias)
-	}
-	// picked one connection, then typed the host of another
-	o := other
-	o.Alias = "other"
-	applyAlias(&o, "", f.picked)
-	if o.Alias != "other" {
-		t.Error("alias of another connection lost")
-	}
-	if err := f.fill(other); err != nil || f.alias.Text() != "" {
-		t.Fatalf("fill without alias: %q", f.alias.Text())
-	}
-}
-
-// connectAs fills in the login for srv, connects and closes the session.
+// connectAs connects to srv with password, storing the login, and closes
+// the session.
 func (s *testScreen) connectAs(t *testing.T, srv *sshtest.Server, password string) {
 	t.Helper()
-	f := s.a.form
-	f.host.SetText("127.0.0.1")
-	f.port.SetText(strconv.Itoa(srv.Port))
-	f.user.SetText(sshtest.User)
-	f.password.SetText(password)
-	s.a.connect()
-	for deadline := time.Now().Add(20 * time.Second); s.a.connecting; time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("connect did not finish")
-		}
-		s.a.drain()
-		if s.a.overlay != nil {
-			s.a.overlay.answer(true)
-			s.a.overlay = nil
-		}
-	}
+	s.a.connect(connectReq{host: "127.0.0.1", port: srv.Port, user: sshtest.User,
+		cred: credentials{password: password}, store: true})
+	s.settle(t)
 	if tv := s.a.current(); tv != nil {
 		s.a.closeSession(tv)
 	}
 }
 
-func TestConnectStoresAlias(t *testing.T) {
-	s := newTestScreen(t)
+// A login stores the host key and the password, and keeps the alias.
+func TestConnectKeepsAlias(t *testing.T) {
 	srv := sshtest.New(t, "secret")
-	stored := func() string {
-		t.Helper()
-		_, cfg, err := config.Open(s.a.store.Path, "password")
-		if err != nil || len(cfg.Connections) != 1 {
-			t.Fatalf("stored config: %v %+v", err, cfg)
-		}
-		return cfg.Connections[0].Alias
-	}
-
-	s.a.form.alias.SetText("  web ")
+	s := newTestScreen(t, config.Connection{Alias: "web", Host: "127.0.0.1", Port: srv.Port, User: sshtest.User})
 	s.connectAs(t, srv, "wrong")
-	if s.a.toast.msg == "" || len(s.a.cfg.Connections) != 0 {
+	if s.a.toast.msg == "" || s.a.cfg.Connections[0].HostKey != nil {
 		t.Fatalf("failed login: toast %q, stored %+v", s.a.toast.msg, s.a.cfg.Connections)
 	}
 	s.connectAs(t, srv, "secret")
-	if s.a.toast.msg != "" || stored() != "web" {
-		t.Fatalf("login: toast %q, alias %q", s.a.toast.msg, stored())
+	_, cfg, err := config.Open(s.a.store.Path, "password")
+	if err != nil || len(cfg.Connections) != 1 {
+		t.Fatalf("stored config: %v %+v", err, cfg)
 	}
-
-	// A fresh form does not know the alias; the filled one may remove it.
-	s.a.form = newConnectForm()
-	s.connectAs(t, srv, "secret")
-	if stored() != "web" {
-		t.Fatalf("alias after a login by hand: %q", stored())
-	}
-	s.a.form.fill(s.a.cfg.Connections[0])
-	s.a.form.alias.SetText("")
-	s.connectAs(t, srv, "secret")
-	if stored() != "" {
-		t.Fatalf("alias after clearing: %q", stored())
+	if c := cfg.Connections[0]; c.Alias != "web" || c.Password != "secret" || c.HostKey == nil {
+		t.Errorf("stored %+v", c)
 	}
 }
 
@@ -246,8 +179,7 @@ func TestFieldHeights(t *testing.T) {
 			"text":     field(gtx, th, new(widget.Editor), "X", "", false).Size.Y - head,
 			"mono":     field(gtx, th, new(widget.Editor), "X", "", true).Size.Y - head,
 			"password": a.authField(gtx).Size.Y - head,
-			"select":   (&dropdown{items: []string{"a"}}).layout(gtx, th, "pick").Size.Y,
-			"icon":     (&dropdown{initDone: true, items: []string{"a"}, icons: []string{"debian"}}).layout(gtx, th, "pick").Size.Y,
+			"search":   a.searchField(gtx).Size.Y,
 			"multi":    new(multiSelect).layout(gtx, th, []msItem{{name: "a", value: &box}}).Size.Y,
 		}
 		for name, h := range got {

@@ -229,14 +229,14 @@ func TestSyncFirstUploadThenMerge(t *testing.T) {
 	ctx := context.Background()
 
 	a := conn("root", "a", pw("1"))
-	res, err := Sync(ctx, s, "secret", []config.Connection{a}, nil)
+	res, err := Sync(ctx, s, "secret", []config.Connection{a}, "", nil)
 	if err != nil || !res.Uploaded || fs.puts != 1 {
 		t.Fatalf("first sync: %+v, %v, puts %d", res, err, fs.puts)
 	}
 
 	// a second device with another connection
 	b := conn("admin", "b", pw("2"))
-	res2, err := Sync(ctx, s, "secret", []config.Connection{b}, &State{})
+	res2, err := Sync(ctx, s, "secret", []config.Connection{b}, "", &State{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestSyncFirstUploadThenMerge(t *testing.T) {
 	}
 
 	// the first device picks it up and has nothing to upload
-	res3, err := Sync(ctx, s, "secret", res.Connections, res.State)
+	res3, err := Sync(ctx, s, "secret", res.Connections, "", res.State)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,6 +254,53 @@ func TestSyncFirstUploadThenMerge(t *testing.T) {
 	}
 	if res3.State.ETag != fs.etag() {
 		t.Fatalf("state etag %s, server %s", res3.State.ETag, fs.etag())
+	}
+}
+
+func TestMergeView(t *testing.T) {
+	for _, tc := range []struct{ base, local, remote, want string }{
+		{"", "", "", ""},
+		{"", "", "list", "list"},           // set on another device
+		{"cards", "list", "cards", "list"}, // changed here
+		{"cards", "cards", "list", "list"}, // changed there
+		{"list", "cards", "list", "cards"}, // changed here, there unchanged
+		{"list", "list", "", "list"},       // remote written by an older version
+		{"cards", "list", "", "list"},      // the same, changed here
+	} {
+		if got := MergeView(tc.base, tc.local, tc.remote); got != tc.want {
+			t.Errorf("MergeView(%q, %q, %q) = %q, want %q", tc.base, tc.local, tc.remote, got, tc.want)
+		}
+	}
+}
+
+func TestSyncView(t *testing.T) {
+	fs := &fakeFS{}
+	srv := httptest.NewServer(fs)
+	defer srv.Close()
+	s := settings(srv.URL)
+	ctx := context.Background()
+
+	// A file of an older version has no view: the local one is uploaded.
+	fs.seed(t, "secret", conn("root", "a", nil))
+	res, err := Sync(ctx, s, "secret", nil, config.ViewList, nil)
+	if err != nil || res.View != config.ViewList || !res.Uploaded || res.State.BaseView != config.ViewList {
+		t.Fatalf("first sync: %+v, %v", res, err)
+	}
+
+	// Another device takes it over and has nothing to upload.
+	res2, err := Sync(ctx, s, "secret", res.Connections, "", &State{})
+	if err != nil || res2.View != config.ViewList || res2.Uploaded {
+		t.Fatalf("second device: %+v, %v", res2, err)
+	}
+
+	// It switches back to cards; the first device follows.
+	res3, err := Sync(ctx, s, "secret", res2.Connections, config.ViewCards, res2.State)
+	if err != nil || res3.View != config.ViewCards || !res3.Uploaded {
+		t.Fatalf("switch: %+v, %v", res3, err)
+	}
+	res4, err := Sync(ctx, s, "secret", res.Connections, config.ViewList, res.State)
+	if err != nil || res4.View != config.ViewCards || res4.Uploaded {
+		t.Fatalf("first device again: %+v, %v", res4, err)
 	}
 }
 
@@ -267,7 +314,7 @@ func TestSyncRetriesOnConflict(t *testing.T) {
 		// another device writes between our GET and PUT
 		f.seed(t, "secret", conn("root", "a", pw("1")), conn("root", "c", pw("3")))
 	}
-	res, err := Sync(context.Background(), s, "secret", []config.Connection{conn("root", "b", pw("2"))}, &State{})
+	res, err := Sync(context.Background(), s, "secret", []config.Connection{conn("root", "b", pw("2"))}, "", &State{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +329,7 @@ func TestSyncWrongPassphraseLeavesRemote(t *testing.T) {
 	defer srv.Close()
 	fs.seed(t, "other", conn("root", "a", pw("1")))
 	before := bytes.Clone(fs.data)
-	_, err := Sync(context.Background(), settings(srv.URL), "secret", []config.Connection{conn("root", "b", nil)}, nil)
+	_, err := Sync(context.Background(), settings(srv.URL), "secret", []config.Connection{conn("root", "b", nil)}, "", nil)
 	if !errors.Is(err, ErrDecrypt) {
 		t.Fatalf("err = %v", err)
 	}
@@ -296,7 +343,7 @@ func TestSyncBadToken(t *testing.T) {
 	defer srv.Close()
 	s := settings(srv.URL)
 	s.Token = "nope"
-	if _, err := Sync(context.Background(), s, "secret", nil, nil); !errors.Is(err, ErrAuth) {
+	if _, err := Sync(context.Background(), s, "secret", nil, "", nil); !errors.Is(err, ErrAuth) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -330,15 +377,15 @@ func TestCertPin(t *testing.T) {
 	defer srv.Close()
 	s := settings(srv.URL)
 	// without a pin the self-signed test certificate is not trusted
-	if _, err := Sync(context.Background(), s, "secret", nil, nil); err == nil {
+	if _, err := Sync(context.Background(), s, "secret", nil, "", nil); err == nil {
 		t.Fatal("untrusted certificate accepted")
 	}
 	s.CertSHA256 = fmt.Sprintf("%x", sha256Sum(srv.Certificate().Raw))
-	if _, err := Sync(context.Background(), s, "secret", nil, nil); err != nil {
+	if _, err := Sync(context.Background(), s, "secret", nil, "", nil); err != nil {
 		t.Fatalf("pinned certificate refused: %v", err)
 	}
 	s.CertSHA256 = strings.Repeat("00", 32)
-	if _, err := Sync(context.Background(), s, "secret", nil, nil); err == nil {
+	if _, err := Sync(context.Background(), s, "secret", nil, "", nil); err == nil {
 		t.Fatal("wrong pin accepted")
 	}
 }
@@ -351,7 +398,7 @@ func TestSyncRekeysWithLegacyPassphrase(t *testing.T) {
 	s := settings(srv.URL)
 	s.LegacyPassphrases = []string{"older", "old"}
 	local := []config.Connection{conn("root", "a", pw("1"))}
-	res, err := Sync(context.Background(), s, "secret", local, nil)
+	res, err := Sync(context.Background(), s, "secret", local, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +412,7 @@ func TestSyncRekeysWithLegacyPassphrase(t *testing.T) {
 		t.Fatal("remote still opens with the old passphrase")
 	}
 	// again: the file opens with the password, nothing to upload
-	res, err = Sync(context.Background(), s, "secret", res.Connections, res.State)
+	res, err = Sync(context.Background(), s, "secret", res.Connections, "", res.State)
 	if err != nil || res.Uploaded || res.Rekeyed {
 		t.Fatalf("second sync: %+v %v", res, err)
 	}
@@ -379,7 +426,7 @@ func TestSyncWrongLegacyLeavesRemote(t *testing.T) {
 	before := bytes.Clone(fs.data)
 	s := settings(srv.URL)
 	s.LegacyPassphrases = []string{"old"}
-	_, err := Sync(context.Background(), s, "secret", nil, nil)
+	_, err := Sync(context.Background(), s, "secret", nil, "", nil)
 	if !errors.Is(err, ErrDecrypt) || fs.puts != 0 || !bytes.Equal(fs.data, before) {
 		t.Fatalf("err %v, puts %d", err, fs.puts)
 	}

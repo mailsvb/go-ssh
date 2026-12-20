@@ -36,6 +36,8 @@ type State struct {
 	// Base is the connections as last synced, the common ancestor of the
 	// next merge.
 	Base []config.Connection `yaml:"base"`
+	// BaseView is the view setting as last synced.
+	BaseView string `yaml:"base_view,omitempty"`
 }
 
 // StatePath returns the state file belonging to a config file.

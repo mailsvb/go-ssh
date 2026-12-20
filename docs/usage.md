@@ -4,10 +4,40 @@
 
 ## Connect screen
 
-With **Store connection** on, a successful login is saved and shows up under
-**Saved connections**. Enter an **Alias** to list it by that name instead of
-`user@host:port`. To rename a saved connection, pick it, change the alias and
-connect; an empty alias goes back to the address.
+Once go-ssh is unlocked, the connect screen shows your stored connections as a
+dashboard of cards that fills the window.
+
+- Each card shows the connection's **name** (its alias, or else the host, plus
+  the port when it is not 22), the **username** below it, the
+  [icon of the server's operating system](#operating-system-icons), and how it
+  logs in: a key or a padlock (password).
+- Click the **play** button, or anywhere on the card, to connect.
+- The **pencil** in the top right corner of a card edits the connection, the
+  **bin** next to it deletes it after asking.
+- The last card, with the large **+**, adds a connection.
+- The **search** field in the header narrows the cards down by alias, host or
+  username.
+- The switch next to it shows the connections as **cards** or as a **list**.
+  The choice is stored in the config file and [synced](sync.md#view) to your
+  other devices. Phones, tablets and narrow windows always show the list; the
+  list has a **+** in the header to add a connection.
+
+### Adding and editing a connection
+
+Adding and editing use the same window: host and port, username, the password
+or a private key (paste the key, or pick a key file with the key button), and
+an optional **Name** that the card shows instead of the address.
+
+- **Save** stores the connection without connecting. Its host key is pinned at
+  the first connect.
+- **Save & connect** stores it and opens a session.
+- **Connect without saving** (new connections only) opens a session and
+  stores nothing.
+- **Delete** (when editing) removes the connection after asking.
+
+A connection may be stored without a password. Connecting to it then opens the
+editor and asks for one. When you change the host or port of a connection, its
+pinned host key and operating system are dropped: it is another server.
 
 Errors, such as a failed login, show at the top of the window for a few
 seconds. Where a setting can help, the message has a button that opens it.
@@ -22,7 +52,7 @@ The gear in the top right corner opens the settings:
 
 ### Operating system icons
 
-An icon in front of a saved connection shows what the server runs: Debian,
+An icon on the card of a stored connection shows what the server runs: Debian,
 Ubuntu, SUSE, Arch and about 25 other distributions, plus FreeBSD and macOS.
 The same icon is on the tab of an open session.
 
@@ -44,8 +74,8 @@ shows `user@host` (plus `:port` when it is not 22), with the
 [icon of the server's operating system](#operating-system-icons) in front.
 
 - Click a tab to switch to it. Hidden sessions stay connected.
-- The **+** at the end of the tabs opens the connect screen for another
-  connection; click a tab to go back without connecting.
+- The **+** at the end of the tabs opens the connect screen with your stored
+  connections; click a tab to go back without connecting.
 - Hover a tab and click its **×** to disconnect that session.
 - Right-click a tab for its menu:
   - **Setup SSH login** (password sessions only, see
@@ -100,8 +130,8 @@ notification area of the taskbar (Windows):
 - Right-click it (macOS: also Ctrl+click) for its menu:
   - **Open**: opens the window.
   - **Connect**: lists the saved connections. Picking one opens the window and
-    connects in a new tab. If no password or key is saved, the connect screen
-    asks for it. The list is there once go-ssh is unlocked.
+    connects in a new tab. If no password or key is saved, the connection's
+    editor asks for it. The list is there once go-ssh is unlocked.
   - **Exit**: ends go-ssh with all its sessions, without asking.
 
 On macOS the Dock icon stays as well. Clicking it opens the window, and its

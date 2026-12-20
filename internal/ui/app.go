@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"image"
 	"slices"
-	"strings"
 	"sync"
 
 	"gioui.org/app"
@@ -41,7 +40,11 @@ type App struct {
 	loc  config.Location
 	lock lockState
 
+	// form holds the fields of the connection editor, which edit shows.
 	form    *connectForm
+	edit    connEditor
+	dash    dashboard
+	delConf deleteConfirm
 	overlay *hostKeyOverlay
 	// sync is the background sync of the connections.
 	sync syncState
@@ -241,15 +244,24 @@ func (a *App) layout(gtx layout.Context) {
 	}
 }
 
-// connect starts a connection attempt using the form values. Key login is
-// preferred: a key stored for the connection is tried before a typed
-// password, and a stored password is the fallback for a key.
-func (a *App) connect() {
-	host, port, user, cred, ok := a.form.values()
-	if !ok {
+// connectReq is a connection attempt: where to, how to log in, and whether
+// to store the login and pin the host key.
+type connectReq struct {
+	host  string
+	port  int
+	user  string
+	cred  credentials
+	store bool
+}
+
+// connect starts a connection attempt. Key login is preferred: a key stored
+// for the connection is tried before a typed password, and a stored
+// password is the fallback for a key.
+func (a *App) connect(r connectReq) {
+	host, port, user, cred, store := r.host, r.port, r.user, r.cred, r.store
+	if a.connecting {
 		return
 	}
-	store, alias, picked := a.form.store.Value, strings.TrimSpace(a.form.alias.Text()), a.form.picked
 	p := sshclient.Params{Host: host, Port: port, User: user, Password: cred.password, Crypto: a.cfg.Crypto.Clone()}
 	var cfgKey *sshkey.Key
 	var cfgPassphrase, knownOS string
@@ -329,7 +341,6 @@ func (a *App) connect() {
 				// to the password stays.
 				a.cfg.Edit(user, host, port, func(e *config.Connection) {
 					e.HostKey = &hk
-					applyAlias(e, alias, picked)
 					if cred.password != "" {
 						e.Password = cred.password
 					}
@@ -338,7 +349,6 @@ func (a *App) connect() {
 						e.KeyPassphrase = cred.passphrase
 					}
 				})
-				a.form.picked = config.Connection{Host: host, Port: port, User: user}
 				saveErr = a.saveConfig()
 			}
 			cn := conn.New(client, conn.Login{User: user, Password: p.Password})
@@ -408,14 +418,14 @@ func (a *App) applyTitle() {
 	}
 }
 
-// openNewTab shows a fresh connect screen for another connection.
+// openNewTab shows the connect screen for another connection.
 func (a *App) openNewTab() {
 	if !a.connecting {
-		a.form = newConnectForm()
+		a.closeEditor()
+		a.delConf = deleteConfirm{}
 		a.settings.open = false
 		a.clearError()
 	}
-	a.form.focusOnce = false
 	a.activate(-1)
 }
 
@@ -436,9 +446,6 @@ func (a *App) removeSession(tv *terminalView) bool {
 func (a *App) closeSession(tv *terminalView) {
 	if a.removeSession(tv) {
 		tv.close()
-		if len(a.sessions) == 0 {
-			a.form.focusOnce = false
-		}
 	}
 }
 
@@ -456,7 +463,6 @@ func (a *App) endSession(tv *terminalView, msg string, isErr bool) {
 		if isErr {
 			a.showError(msg)
 		}
-		a.form.focusOnce = false
 		return
 	}
 	a.tabs.notify(msg, isErr)

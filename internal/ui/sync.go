@@ -116,6 +116,7 @@ func (a *App) startSync() {
 	settings := a.cfg.Clone().Sync
 	store := a.store
 	local := config.CloneConnections(a.cfg.Connections)
+	view := a.cfg.View
 	gen := a.sync.gen
 	statePath := configsync.StatePath(store.Path)
 	go func() {
@@ -126,15 +127,15 @@ func (a *App) startSync() {
 			// An unreadable state only costs the base of the merge.
 			st, err = &configsync.State{}, nil
 		}
-		res, err := configsync.Sync(ctx, *settings, store.Password(), local, st)
-		a.post(func() { a.finishSync(*settings, store.Password(), local, gen, statePath, res, err) })
+		res, err := configsync.Sync(ctx, *settings, store.Password(), local, view, st)
+		a.post(func() { a.finishSync(*settings, store.Password(), local, view, gen, statePath, res, err) })
 	}()
 }
 
 // finishSync stores the result of a sync on the UI goroutine. settings and
-// password are the ones the sync ran with, local is the copy of the
-// connections it started from.
-func (a *App) finishSync(settings config.SyncSettings, password string, local []config.Connection, gen uint64,
+// password are the ones the sync ran with, local and view are the copy of the
+// connections and the view setting it started from.
+func (a *App) finishSync(settings config.SyncSettings, password string, local []config.Connection, view string, gen uint64,
 	statePath string, res *configsync.Result, err error) {
 	a.sync.running = false
 	defer func() {
@@ -153,16 +154,21 @@ func (a *App) finishSync(settings config.SyncSettings, password string, local []
 		a.syncFailed(err)
 		return
 	}
-	next := res.Connections
+	next, nextView := res.Connections, res.View
 	if gen != a.sync.gen {
 		// The connections changed while the sync ran: keep that change on
 		// top of what the sync brought, and push it with another sync.
 		next, _ = configsync.Merge(local, a.cfg.Connections, res.Connections)
+		nextView = configsync.MergeView(view, a.cfg.View, res.View)
 		a.sync.again = true
 	}
 	changed := !configsync.SameSet(next, a.cfg.Connections)
 	if changed {
 		a.cfg.Connections = next
+	}
+	if nextView != a.cfg.View {
+		a.cfg.View = nextView
+		changed = true
 	}
 	if password == a.store.Password() && len(settings.LegacyPassphrases) > 0 {
 		// The remote file opens with the app password now.

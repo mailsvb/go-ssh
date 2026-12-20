@@ -60,13 +60,13 @@ func (a *App) openSettings(section settingsSection) {
 		a.mcp.form.show(a.cfg.MCP)
 	}
 	a.settings.open, a.settings.section = true, section
-	a.form.scroll.Position = layout.Position{}
+	a.dash.settingsScroll.Position = layout.Position{}
 }
 
 // closeSettings goes back to the connect form.
 func (a *App) closeSettings() {
 	a.settings.open = false
-	a.form.scroll.Position = layout.Position{}
+	a.dash.settingsScroll.Position = layout.Position{}
 }
 
 // handleSettings processes the settings card's input.

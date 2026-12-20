@@ -191,3 +191,8 @@ func vspace(dp unit.Dp) layout.FlexChild {
 func hspace(dp unit.Dp) layout.FlexChild {
 	return layout.Rigid(layout.Spacer{Width: dp}.Layout)
 }
+
+// paintBg fills the whole constraint area.
+func paintBg(gtx layout.Context, c color.NRGBA) {
+	paint.FillShape(gtx.Ops, c, clip.Rect{Max: gtx.Constraints.Max}.Op())
+}

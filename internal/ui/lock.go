@@ -84,7 +84,6 @@ func (a *App) closeLock() {
 		e.SetText("")
 	}
 	a.lock = lockState{scroll: a.lock.scroll}
-	a.form.focusOnce = false
 	a.w.Invalidate()
 }
 

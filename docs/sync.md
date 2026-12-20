@@ -69,6 +69,15 @@ Aliases of connections are synced too. A version without aliases drops them
 from the synced file when it uploads a change, and they then disappear on the
 other devices as well. Update every device before you use them.
 
+### View
+
+Whether the connect screen shows [cards or a list](usage.md#connect-screen) is
+synced as well: switch it on one device and the others follow at their next
+sync. If both changed it, the device that syncs last wins. A version without
+this setting drops it from the synced file when it uploads a change; the next
+device that switches the view puts it back. Phones and tablets always show the
+list, but keep the setting for the others.
+
 ### Operating systems
 
 The [operating system](usage.md#operating-system-icons) found for a connection

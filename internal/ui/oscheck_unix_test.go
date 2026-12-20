@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strconv"
 	"testing"
 	"time"
 
@@ -25,15 +24,12 @@ func fakeSystem(t *testing.T, dir, vendor string) {
 }
 
 // open connects to srv and lays the session out, which starts its shell.
+// The login is stored unless s.noStore is set.
 func (s *testScreen) open(t *testing.T, srv *sshtest.Server) *terminalView {
 	t.Helper()
 	n := len(s.a.sessions)
-	f := s.a.form
-	f.host.SetText("127.0.0.1")
-	f.port.SetText(strconv.Itoa(srv.Port))
-	f.user.SetText(sshtest.User)
-	f.password.SetText("secret")
-	s.a.connect()
+	s.a.connect(connectReq{host: "127.0.0.1", port: srv.Port, user: sshtest.User,
+		cred: credentials{password: "secret"}, store: !s.noStore})
 	s.until(t, "connect", func() bool {
 		if s.a.overlay != nil {
 			s.a.overlay.answer(true)
@@ -91,8 +87,8 @@ func TestOSFoundOnEveryConnect(t *testing.T) {
 	}
 	s.a.closeSession(tv)
 	s.frame()
-	if ic := s.a.form.saved.icons; len(ic) != 1 || ic[0] != "debian" {
-		t.Fatalf("list icons: %q", ic)
+	if c := s.a.cfg.Connections; len(c) != 1 || c[0].OS != "debian" {
+		t.Fatalf("connections: %+v", c)
 	}
 
 	// The server was installed anew: the old icon shows until the check.
@@ -109,7 +105,7 @@ func TestOSFoundOnEveryConnect(t *testing.T) {
 
 	// Not stored, but the tab still gets its icon.
 	s.a.cfg.Connections = nil
-	s.a.form.store.Value = false
+	s.noStore = true
 	tv = s.open(t, srv)
 	s.until(t, "check without storing", func() bool { return tv.os == "suse" })
 	if len(s.a.cfg.Connections) != 0 {

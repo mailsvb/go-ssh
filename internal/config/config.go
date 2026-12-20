@@ -235,7 +235,16 @@ type Config struct {
 	Sync        *SyncSettings   `yaml:"sync,omitempty"`
 	Crypto      *CryptoSettings `yaml:"crypto,omitempty"`
 	MCP         *MCPSettings    `yaml:"mcp,omitempty"`
+	// View is how the connect screen lists the connections, ViewCards or
+	// ViewList; empty means it was never chosen (cards). It is synced.
+	View string `yaml:"view,omitempty"`
 }
+
+// The values of Config.View.
+const (
+	ViewCards = "cards"
+	ViewList  = "list"
+)
 
 // Find returns the stored connection matching user, host and port.
 func (c *Config) Find(user, host string, port int) (Connection, bool) {
@@ -274,7 +283,7 @@ func (c *Config) Delete(user, host string, port int) bool {
 
 // Clone returns a deep copy of c.
 func (c *Config) Clone() *Config {
-	out := &Config{Connections: CloneConnections(c.Connections), Crypto: c.Crypto.Clone(), MCP: c.MCP.Clone()}
+	out := &Config{Connections: CloneConnections(c.Connections), Crypto: c.Crypto.Clone(), MCP: c.MCP.Clone(), View: c.View}
 	if c.Sync != nil {
 		s := *c.Sync
 		s.LegacyPassphrases = slices.Clone(s.LegacyPassphrases)

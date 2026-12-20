@@ -51,7 +51,7 @@ func (a *App) trayConnections() []native.TrayConnection {
 }
 
 // trayConnect opens a new tab with a session to the stored connection id.
-// If its login is not complete, the form shows what is missing.
+// If its login is not complete, the editor asks for what is missing.
 func (a *App) trayConnect(id string) {
 	if a.store == nil {
 		return // the window asks for the password
@@ -66,11 +66,7 @@ func (a *App) trayConnect(id string) {
 			continue
 		}
 		a.openNewTab()
-		if err := a.form.fill(c); err != nil {
-			a.showError(err.Error())
-			return
-		}
-		a.connect() // does nothing if the form is not complete
+		a.connectTo(c) // the editor asks for a login that is not stored
 		return
 	}
 	a.openNewTab()

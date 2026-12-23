@@ -109,6 +109,20 @@ Entries are identified by `user` + `host` + `port`. To delete one, press the
 bin on its card (or **Delete** in its editor) and confirm. With sync on, the
 deletion reaches the other devices too.
 
+Connections to [serial devices](usage.md#serial-devices) have a list of their
+own, with one entry for each device:
+
+```yaml
+serial:
+  - alias: router             # optional, the name in the list
+    device: usb:0403:6001:A50285BI   # USB vendor, product and serial number
+    product: FT232R USB UART  # what the device calls itself
+    baud: 115200
+    data_bits: 8
+    parity: N                 # N, E or O
+    stop_bits: 1
+```
+
 `view: list` or `view: cards` is how the [connect screen](usage.md#connect-screen)
 shows the connections; it is synced.
 

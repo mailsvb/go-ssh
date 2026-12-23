@@ -53,8 +53,8 @@ type dashboard struct {
 	items                     []connItem
 	settingsScroll            layout.List
 	initDone                  bool
-	// connecting is the label of the stored connection being connected to,
-	// whose card shows a spinner while App.connecting.
+	// connecting is the label of the stored connection being connected to, or
+	// the serialKey of its device, whose card shows a spinner while App.connecting.
 	connecting string
 }
 
@@ -90,6 +90,37 @@ func filterConns(list []config.Connection, q string) []int {
 			strings.Contains(strings.ToLower(c.Label()), q) {
 			out = append(out, i)
 		}
+	}
+	return out
+}
+
+// connView is what the card or row of a stored connection shows.
+type connView struct {
+	item  int    // index in dashboard.items
+	key   string // see dashboard.connecting
+	title string
+	sub   string
+	icon  func(gtx layout.Context, size unit.Dp) layout.Dimensions
+	badge layout.Widget
+	// off is set while it cannot be connected to: its device is missing.
+	off bool
+}
+
+// connViews are the stored connections that match the search q: the SSH
+// connections, then those to serial devices.
+func (a *App) connViews(q string) []connView {
+	var out []connView
+	for _, i := range filterConns(a.cfg.Connections, q) {
+		c := a.cfg.Connections[i]
+		out = append(out, connView{
+			item: i, key: c.Label(), title: connTitle(c), sub: c.User,
+			icon:  func(gtx layout.Context, size unit.Dp) layout.Dimensions { return osTile(gtx, c.OS, size) },
+			badge: func(gtx layout.Context) layout.Dimensions { return authBadge(gtx, c) },
+		})
+	}
+	serial := a.serialConns()
+	for _, i := range filterSerial(serial, q) {
+		out = append(out, a.serialView(len(a.cfg.Connections)+i, serial[i]))
 	}
 	return out
 }
@@ -131,17 +162,30 @@ func (a *App) setView(v string) {
 func (a *App) handleDashboard(gtx layout.Context) {
 	d := &a.dash
 	d.init()
-	n := len(a.cfg.Connections)
+	ssh, serial := a.cfg.Connections, a.serialConns()
+	n := len(ssh) + len(serial)
 	for len(d.items) < n {
 		d.items = append(d.items, connItem{})
 	}
 	d.items = d.items[:n]
 	for i := range d.items {
 		it := &d.items[i]
-		c := a.cfg.Connections[i]
 		trash, edit := it.trash.Clicked(gtx), it.edit.Clicked(gtx)
 		play := it.play.Clicked(gtx)
 		card := it.card.Clicked(gtx)
+		if i >= len(ssh) {
+			c := serial[i-len(ssh)]
+			switch {
+			case trash:
+				a.askDeleteSerial(c)
+			case edit:
+				a.openSerialEditor(c)
+			case (play || card) && a.serialPresent(c.Device):
+				a.connectSerial(c)
+			}
+			continue
+		}
+		c := ssh[i]
 		switch {
 		case trash:
 			a.askDelete(c)
@@ -175,20 +219,20 @@ func (a *App) layoutDashboard(gtx layout.Context) layout.Dimensions {
 	if !canToggle(gtx) {
 		pad = 16
 	}
-	idx := filterConns(a.cfg.Connections, d.search.Text())
+	views := a.connViews(d.search.Text())
 	gtx.Constraints.Min = gtx.Constraints.Max
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Top: pad, Left: pad, Right: pad, Bottom: 18}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return a.dashHeader(gtx, list, len(idx))
+				return a.dashHeader(gtx, list, len(views))
 			})
 		}),
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Min = gtx.Constraints.Max
 			if list {
-				return a.layoutConnList(gtx, idx, pad)
+				return a.layoutConnList(gtx, views, pad)
 			}
-			return a.layoutCardGrid(gtx, idx, pad)
+			return a.layoutCardGrid(gtx, views, pad)
 		}),
 	)
 }
@@ -258,7 +302,7 @@ func (a *App) dashHeader(gtx layout.Context, list bool, shown int) layout.Dimens
 
 // dashSubtitle is the line under the title.
 func (a *App) dashSubtitle(shown int) string {
-	n := len(a.cfg.Connections)
+	n := len(a.cfg.Connections) + len(a.serialConns())
 	switch {
 	case n == 0:
 		return "No stored connections yet: add your first server."
@@ -361,14 +405,14 @@ func headerButton(gtx layout.Context, c *widget.Clickable, draw func(gtx layout.
 
 // layoutCardGrid draws the cards in as many columns as fit, then the add
 // card.
-func (a *App) layoutCardGrid(gtx layout.Context, idx []int, pad unit.Dp) layout.Dimensions {
+func (a *App) layoutCardGrid(gtx layout.Context, views []connView, pad unit.Dp) layout.Dimensions {
 	d := &a.dash
 	gap := gtx.Dp(gridGap)
 	width := gtx.Constraints.Max.X - 2*gtx.Dp(pad)
 	cols := gridColumns(width, gtx.Dp(cardMinWidth), gap)
 	cardW := max(1, (width-(cols-1)*gap)/cols)
 	cardH := gtx.Dp(cardHeight)
-	count := len(idx) + 1 // the add card
+	count := len(views) + 1 // the add card
 	rows := (count + cols - 1) / cols
 	return d.list.Layout(gtx, rows, func(gtx layout.Context, row int) layout.Dimensions {
 		bottom := gridGap
@@ -387,11 +431,10 @@ func (a *App) layoutCardGrid(gtx layout.Context, idx []int, pad unit.Dp) layout.
 				}
 				children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints = layout.Exact(image.Pt(cardW, cardH))
-					if k == len(idx) {
+					if k == len(views) {
 						return a.layoutAddCard(gtx)
 					}
-					i := idx[k]
-					return a.layoutConnCard(gtx, &d.items[i], a.cfg.Connections[i])
+					return a.layoutConnCard(gtx, &d.items[views[k].item], views[k])
 				}))
 			}
 			return layout.Flex{}.Layout(gtx, children...)
@@ -400,9 +443,9 @@ func (a *App) layoutCardGrid(gtx layout.Context, idx []int, pad unit.Dp) layout.
 }
 
 // layoutConnList draws one row per connection, then the add row.
-func (a *App) layoutConnList(gtx layout.Context, idx []int, pad unit.Dp) layout.Dimensions {
+func (a *App) layoutConnList(gtx layout.Context, views []connView, pad unit.Dp) layout.Dimensions {
 	d := &a.dash
-	count := len(idx) + 1
+	count := len(views) + 1
 	return d.list.Layout(gtx, count, func(gtx layout.Context, k int) layout.Dimensions {
 		bottom := rowGap
 		if k == count-1 {
@@ -410,25 +453,49 @@ func (a *App) layoutConnList(gtx layout.Context, idx []int, pad unit.Dp) layout.
 		}
 		return layout.Inset{Left: pad, Right: pad, Bottom: bottom}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, gtx.Dp(rowHeight)))
-			if k == len(idx) {
+			if k == len(views) {
 				return a.layoutAddRow(gtx)
 			}
-			i := idx[k]
-			return a.layoutConnRow(gtx, &d.items[i], a.cfg.Connections[i])
+			return a.layoutConnRow(gtx, &d.items[views[k].item], views[k])
 		})
 	})
 }
 
+// tileKind is how a card or row looks and whether it can be clicked.
+type tileKind int
+
+const (
+	tileNormal tileKind = iota
+	tileDashed          // adds a connection
+	tileOff             // not clickable; the buttons in it still are
+)
+
+func tileStyle(off bool) tileKind {
+	if off {
+		return tileOff
+	}
+	return tileNormal
+}
+
 // tile draws the background of a card or row: the click area of body,
 // under content. The hover is seen through the buttons in content.
-func tile(gtx layout.Context, body *widget.Clickable, hover *gesture.Hover, radius unit.Dp, dashed bool, content layout.Widget) layout.Dimensions {
+func tile(gtx layout.Context, body *widget.Clickable, hover *gesture.Hover, radius unit.Dp, kind tileKind, content layout.Widget) layout.Dimensions {
 	sz := gtx.Constraints.Min
 	hovered := hover.Update(gtx.Source)
-	body.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		pointer.CursorPointer.Add(gtx.Ops)
+	bgtx := gtx
+	if kind == tileOff {
+		bgtx = gtx.Disabled()
+	}
+	body.Layout(bgtx, func(gtx layout.Context) layout.Dimensions {
+		if kind != tileOff {
+			pointer.CursorPointer.Add(gtx.Ops)
+		}
 		focused := gtx.Focused(body)
-		switch {
-		case dashed:
+		switch kind {
+		case tileOff:
+			fillRRect(gtx, sz, radius, withAlpha(colSurface, 0x80))
+			strokeRRect(gtx, sz, radius, 1, colBorder)
+		case tileDashed:
 			bg, border := color.NRGBA{}, colBorder
 			if hovered || focused {
 				bg, border = withAlpha(colAccent, 0x10), colAccent
@@ -460,16 +527,16 @@ func tile(gtx layout.Context, body *widget.Clickable, hover *gesture.Hover, radi
 	return layout.Dimensions{Size: sz}
 }
 
-// layoutConnCard draws the card of the stored connection c.
-func (a *App) layoutConnCard(gtx layout.Context, it *connItem, c config.Connection) layout.Dimensions {
+// layoutConnCard draws the card of the stored connection v.
+func (a *App) layoutConnCard(gtx layout.Context, it *connItem, v connView) layout.Dimensions {
 	th := a.th
-	return tile(gtx, &it.card, &it.hover, cardRadius, false, func(gtx layout.Context) layout.Dimensions {
+	return tile(gtx, &it.card, &it.hover, cardRadius, tileStyle(v.off), func(gtx layout.Context) layout.Dimensions {
 		return layout.UniformInset(16).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Min = gtx.Constraints.Max
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Alignment: layout.Start}.Layout(gtx,
-						layout.Rigid(func(gtx layout.Context) layout.Dimensions { return osTile(gtx, c.OS, 40) }),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions { return v.icon(gtx, 40) }),
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 							return layout.Dimensions{Size: image.Pt(gtx.Constraints.Min.X, 0)}
 						}),
@@ -488,11 +555,11 @@ func (a *App) layoutConnCard(gtx layout.Context, it *connItem, c config.Connecti
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Alignment: layout.End}.Layout(gtx,
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							return connText(gtx, th, c, 17)
+							return connText(gtx, th, v, 17)
 						}),
 						hspace(12),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return a.playButton(gtx, &it.play, c, 44)
+							return a.playButton(gtx, &it.play, v, 44)
 						}),
 					)
 				}),
@@ -501,18 +568,18 @@ func (a *App) layoutConnCard(gtx layout.Context, it *connItem, c config.Connecti
 	})
 }
 
-// layoutConnRow draws the list row of the stored connection c.
-func (a *App) layoutConnRow(gtx layout.Context, it *connItem, c config.Connection) layout.Dimensions {
+// layoutConnRow draws the list row of the stored connection v.
+func (a *App) layoutConnRow(gtx layout.Context, it *connItem, v connView) layout.Dimensions {
 	th := a.th
-	return tile(gtx, &it.card, &it.hover, 12, false, func(gtx layout.Context) layout.Dimensions {
+	return tile(gtx, &it.card, &it.hover, 12, tileStyle(v.off), func(gtx layout.Context) layout.Dimensions {
 		return layout.Inset{Left: 12, Right: 12}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Min = gtx.Constraints.Max
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions { return osTile(gtx, c.OS, 38) }),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions { return v.icon(gtx, 38) }),
 				hspace(12),
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min.Y = 0 // centered in the row
-					return connText(gtx, th, c, 15)
+					return connText(gtx, th, v, 15)
 				}),
 				hspace(8),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -524,7 +591,7 @@ func (a *App) layoutConnRow(gtx layout.Context, it *connItem, c config.Connectio
 				}),
 				hspace(10),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return a.playButton(gtx, &it.play, c, 38)
+					return a.playButton(gtx, &it.play, v, 38)
 				}),
 			)
 		})
@@ -535,7 +602,7 @@ func (a *App) layoutConnRow(gtx layout.Context, it *connItem, c config.Connectio
 func (a *App) layoutAddCard(gtx layout.Context) layout.Dimensions {
 	d := &a.dash
 	th := a.th
-	return tile(gtx, &d.addTile, &d.addHover, cardRadius, true, func(gtx layout.Context) layout.Dimensions {
+	return tile(gtx, &d.addTile, &d.addHover, cardRadius, tileDashed, func(gtx layout.Context) layout.Dimensions {
 		return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -562,7 +629,7 @@ func (a *App) layoutAddCard(gtx layout.Context) layout.Dimensions {
 func (a *App) layoutAddRow(gtx layout.Context) layout.Dimensions {
 	d := &a.dash
 	th := a.th
-	return tile(gtx, &d.addTile, &d.addHover, 12, true, func(gtx layout.Context) layout.Dimensions {
+	return tile(gtx, &d.addTile, &d.addHover, 12, tileDashed, func(gtx layout.Context) layout.Dimensions {
 		return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -582,17 +649,24 @@ func (a *App) layoutAddRow(gtx layout.Context) layout.Dimensions {
 // osTile is the server's OS icon on a rounded square of size dp; without a
 // known OS a terminal prompt sign.
 func osTile(gtx layout.Context, vendor string, size unit.Dp) layout.Dimensions {
+	return iconTile(gtx, size, func(gtx layout.Context, s int) {
+		if osicon.Has(vendor) {
+			osicon.Draw(gtx, vendor, s, colText)
+		} else {
+			promptIcon(gtx, s, colMuted)
+		}
+	})
+}
+
+// iconTile draws an icon on a rounded square of size dp.
+func iconTile(gtx layout.Context, size unit.Dp, draw func(gtx layout.Context, s int)) layout.Dimensions {
 	s := gtx.Dp(size)
 	sz := image.Pt(s, s)
 	fillRRect(gtx, sz, 10, colSurface2)
 	strokeRRect(gtx, sz, 10, 1, colBorder)
 	is := s * 11 / 20
 	off := op.Offset(image.Pt((s-is)/2, (s-is)/2)).Push(gtx.Ops)
-	if osicon.Has(vendor) {
-		osicon.Draw(gtx, vendor, is, colText)
-	} else {
-		promptIcon(gtx, is, colMuted)
-	}
+	draw(gtx, is)
 	off.Pop()
 	return layout.Dimensions{Size: sz}
 }
@@ -609,11 +683,15 @@ func promptIcon(gtx layout.Context, s int, c color.NRGBA) {
 	})
 }
 
-// connText is the name of c over its user, with the auth badge.
-func connText(gtx layout.Context, th *material.Theme, c config.Connection, size unit.Sp) layout.Dimensions {
+// connText is the name of v over its user or line settings, with the badge.
+func connText(gtx layout.Context, th *material.Theme, v connView, size unit.Sp) layout.Dimensions {
+	fg := colText
+	if v.off {
+		fg = colMuted
+	}
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			l := label(th, size, colText, connTitle(c))
+			l := label(th, size, fg, v.title)
 			l.Font.Weight = font.SemiBold
 			l.MaxLines = 1
 			l.Truncator = "…"
@@ -622,11 +700,9 @@ func connText(gtx layout.Context, th *material.Theme, c config.Connection, size 
 		vspace(3),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return authBadge(gtx, c)
-				}),
+				layout.Rigid(v.badge),
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-					l := label(th, 13, colMuted, c.User)
+					l := label(th, 13, colMuted, v.sub)
 					l.MaxLines = 1
 					l.Truncator = "…"
 					return l.Layout(gtx)
@@ -680,12 +756,12 @@ func actionButton(gtx layout.Context, c *widget.Clickable, draw func(gtx layout.
 	})
 }
 
-// playButton is the round connect button of c, a spinner while it
+// playButton is the round connect button of v, a spinner while it
 // connects.
-func (a *App) playButton(gtx layout.Context, c *widget.Clickable, conn config.Connection, size unit.Dp) layout.Dimensions {
+func (a *App) playButton(gtx layout.Context, c *widget.Clickable, v connView, size unit.Dp) layout.Dimensions {
 	s := gtx.Dp(size)
 	sz := image.Pt(s, s)
-	if a.connecting && a.dash.connecting == conn.Label() {
+	if a.connecting && a.dash.connecting == v.key {
 		paint.FillShape(gtx.Ops, withAlpha(colAccent, 0x22), clip.Ellipse(image.Rectangle{Max: sz}).Op(gtx.Ops))
 		is := s * 11 / 20
 		off := op.Offset(image.Pt((s-is)/2, (s-is)/2)).Push(gtx.Ops)
@@ -693,7 +769,7 @@ func (a *App) playButton(gtx layout.Context, c *widget.Clickable, conn config.Co
 		off.Pop()
 		return layout.Dimensions{Size: sz}
 	}
-	if a.connecting {
+	if a.connecting || v.off {
 		gtx = gtx.Disabled()
 	}
 	return c.Layout(gtx, func(gtx layout.Context) layout.Dimensions {

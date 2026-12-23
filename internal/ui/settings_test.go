@@ -47,10 +47,16 @@ func (s *testScreen) frame() {
 	// Two frames: one for the input, one to show what it changed.
 	for range 2 {
 		var ops op.Ops
-		s.a.layout(layout.Context{Ops: &ops, Now: s.now, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
-			Constraints: layout.Exact(image.Pt(1000, 1000)), Source: s.r.Source()})
+		gtx := s.ctx()
+		gtx.Ops = &ops
+		s.a.layout(gtx)
 		s.r.Frame(&ops)
 	}
+}
+
+func (s *testScreen) ctx() layout.Context {
+	return layout.Context{Ops: new(op.Ops), Now: s.now, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Constraints: layout.Exact(image.Pt(1000, 1000)), Source: s.r.Source()}
 }
 
 // find clicks down the column x until done reports true.

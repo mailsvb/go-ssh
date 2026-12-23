@@ -278,6 +278,29 @@ func plugIcon(gtx layout.Context, s int, c color.NRGBA) {
 	})
 }
 
+// serialIcon is a USB plug: a serial device.
+func serialIcon(gtx layout.Context, s int, c color.NRGBA) {
+	f := float32(s)
+	strokePath(gtx, iconStroke(gtx), c, func(p *clip.Path) {
+		// The shell with its two holes, and the body.
+		p.MoveTo(f32.Pt(f*0.3, f*0.42))
+		p.LineTo(f32.Pt(f*0.3, f*0.08))
+		p.LineTo(f32.Pt(f*0.7, f*0.08))
+		p.LineTo(f32.Pt(f*0.7, f*0.42))
+		p.MoveTo(f32.Pt(f*0.43, f*0.2))
+		p.LineTo(f32.Pt(f*0.43, f*0.28))
+		p.MoveTo(f32.Pt(f*0.57, f*0.2))
+		p.LineTo(f32.Pt(f*0.57, f*0.28))
+		p.MoveTo(f32.Pt(f*0.18, f*0.42))
+		p.LineTo(f32.Pt(f*0.82, f*0.42))
+		p.LineTo(f32.Pt(f*0.82, f*0.8))
+		p.QuadTo(f32.Pt(f*0.82, f*0.92), f32.Pt(f*0.7, f*0.92))
+		p.LineTo(f32.Pt(f*0.3, f*0.92))
+		p.QuadTo(f32.Pt(f*0.18, f*0.92), f32.Pt(f*0.18, f*0.8))
+		p.Close()
+	})
+}
+
 // shieldIcon is a shield with a check mark: "security".
 func shieldIcon(gtx layout.Context, s int, c color.NRGBA) {
 	f := float32(s)

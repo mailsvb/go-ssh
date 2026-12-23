@@ -36,6 +36,8 @@ type State struct {
 	// Base is the connections as last synced, the common ancestor of the
 	// next merge.
 	Base []config.Connection `yaml:"base"`
+	// BaseSerial is the serial connections as last synced.
+	BaseSerial []config.SerialConnection `yaml:"base_serial,omitempty"`
 	// BaseView is the view setting as last synced.
 	BaseView string `yaml:"base_view,omitempty"`
 }

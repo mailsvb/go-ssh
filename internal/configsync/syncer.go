@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"go.yaml.in/yaml/v4"
@@ -15,6 +16,9 @@ import (
 type payload struct {
 	Version     int                 `yaml:"version"`
 	Connections []config.Connection `yaml:"connections"`
+	// Serial are the serial connections. It is nil in a file written by an
+	// older version, which leaves them out, and empty if there are none.
+	Serial *[]config.SerialConnection `yaml:"serial,omitempty"`
 	// View is config.Config.View. Older versions leave it out.
 	View string `yaml:"view,omitempty"`
 }
@@ -29,6 +33,8 @@ const attempts = 3
 type Result struct {
 	// Connections is the merged list, which the device should now store.
 	Connections []config.Connection
+	// Serial is the merged list of serial connections.
+	Serial []config.SerialConnection
 	// View is the merged view setting.
 	View string
 	// Uploaded says the remote file was written.
@@ -42,14 +48,15 @@ type Result struct {
 	Rekeyed bool
 }
 
-// Sync merges the local connections and view setting with the remote file and writes the
-// result back if the remote file lacks anything. password is the app
+// Sync merges the local connections (SSH in local, serial in localSerial) and
+// view setting with the remote file and writes the result back if the remote file lacks anything. password is the app
 // password, which encrypts the remote file. If the file opens only with
 // one of s.LegacyPassphrases, it is written again with password. st is the state of
 // the last sync; it is not changed. The remote file is never written when
 // it cannot be decrypted. On success the remote file opens with password,
 // so the legacy passphrases are no longer needed.
-func Sync(ctx context.Context, s config.SyncSettings, password string, local []config.Connection, view string, st *State) (*Result, error) {
+func Sync(ctx context.Context, s config.SyncSettings, password string, local []config.Connection,
+	localSerial []config.SerialConnection, view string, st *State) (*Result, error) {
 	if !s.Enabled() {
 		return nil, errors.New("sync is not set up")
 	}
@@ -58,9 +65,10 @@ func Sync(ctx context.Context, s config.SyncSettings, password string, local []c
 		return nil, err
 	}
 	var base []config.Connection
+	var baseSerial []config.SerialConnection
 	var baseView string
 	if st != nil && st.URL == s.URL {
-		base, baseView = st.Base, st.BaseView
+		base, baseSerial, baseView = st.Base, st.BaseSerial, st.BaseView
 	}
 	for range attempts {
 		data, etag, err := c.get(ctx)
@@ -68,6 +76,7 @@ func Sync(ctx context.Context, s config.SyncSettings, password string, local []c
 			return nil, err
 		}
 		var remote []config.Connection
+		var remoteSerial *[]config.SerialConnection
 		var remoteView string
 		var salt []byte
 		rekey := false
@@ -91,14 +100,23 @@ func Sync(ctx context.Context, s config.SyncSettings, password string, local []c
 				return nil, fmt.Errorf("the synced file was written by a newer go-ssh (format %d)", p.Version)
 			}
 			config.DefaultPorts(p.Connections)
-			remote, remoteView, salt = p.Connections, p.View, sl
+			remote, remoteSerial, remoteView, salt = p.Connections, p.Serial, p.View, sl
 		}
 
 		merged, conflicts := Merge(base, local, remote)
+		// An older version drops the serial connections when it writes the
+		// file. That does not delete them: this device puts its own back.
+		mergedSerial, sameSerial := slices.Clone(localSerial), len(localSerial) == 0
+		if remoteSerial != nil {
+			var c []Conflict
+			mergedSerial, c = MergeSerial(baseSerial, localSerial, *remoteSerial)
+			conflicts = append(conflicts, c...)
+			sameSerial = SameSerial(mergedSerial, *remoteSerial)
+		}
 		mergedView := MergeView(baseView, view, remoteView)
-		res := &Result{Connections: merged, View: mergedView, Conflicts: conflicts}
-		if data == nil || rekey || !SameSet(merged, remote) || mergedView != remoteView {
-			plain, err := config.Marshal(payload{Version: payloadVersion, Connections: merged, View: mergedView})
+		res := &Result{Connections: merged, Serial: mergedSerial, View: mergedView, Conflicts: conflicts}
+		if data == nil || rekey || !SameSet(merged, remote) || !sameSerial || mergedView != remoteView {
+			plain, err := config.Marshal(payload{Version: payloadVersion, Connections: merged, Serial: &mergedSerial, View: mergedView})
 			if err != nil {
 				return nil, err
 			}
@@ -115,7 +133,8 @@ func Sync(ctx context.Context, s config.SyncSettings, password string, local []c
 			}
 			res.Uploaded, res.Rekeyed = true, rekey
 		}
-		res.State = &State{URL: s.URL, ETag: etag, Synced: time.Now(), Base: config.CloneConnections(merged), BaseView: mergedView}
+		res.State = &State{URL: s.URL, ETag: etag, Synced: time.Now(), Base: config.CloneConnections(merged),
+			BaseSerial: slices.Clone(mergedSerial), BaseView: mergedView}
 		return res, nil
 	}
 	return nil, fmt.Errorf("%w %d times in a row; try again later", ErrConflict, attempts)

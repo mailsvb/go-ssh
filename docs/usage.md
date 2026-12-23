@@ -50,6 +50,35 @@ The gear in the top right corner opens the settings:
 - **MCP server**: letting [AI agents](mcp.md) use your open sessions (not on
   phones and tablets)
 
+### Serial devices
+
+go-ssh also opens a terminal on a serial device, such as a USB-to-serial
+converter on the console port of a board, router or switch. On macOS and
+Windows, the window for a new connection has a second tab for that, **Serial**:
+
+- **Device** lists what is connected and follows as you plug devices in and
+  out. A device that is already stored is marked.
+- **Baud rate**, **data bits**, **parity** and **stop bits** start at the usual
+  115200 8N1. Pick a common baud rate or type any other. There is no flow
+  control.
+
+A stored serial connection has a card like the SSH ones, with the line settings
+below its name. While its device is missing, the card is greyed out and cannot
+be opened, but it can be edited and deleted. The tray menu lists only connected
+devices. USB devices are recognized by their vendor and product ID and serial
+number, so it does not matter which USB port they are in.
+
+If the device is unplugged during a session, the tab stays, and the session
+goes on when the device is back. Sessions on serial devices have no Files panel
+and are not offered to [AI agents](mcp.md).
+
+A device needs a driver that gives it a serial port, which the system has for
+most of them. On macOS, go-ssh also drives FTDI converters itself that have a
+product ID of their own (`0403:xxxx`) and so get no `/dev/cu.…` port. On
+Windows those need FTDI's driver, set up for that ID.
+
+Only one program can use a device at a time.
+
 ### Operating system icons
 
 An icon on the card of a stored connection shows what the server runs: Debian,

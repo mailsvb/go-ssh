@@ -58,6 +58,10 @@ type filePanel struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
+	// off is set for a session without files, on a serial device. The panel
+	// is never shown then.
+	off bool
+
 	open                       bool
 	rail, closeBtn, refreshBtn widget.Clickable
 
@@ -139,14 +143,20 @@ type entryRow struct {
 const dragStartDist = unit.Dp(6)
 
 // newFilePanel returns the panel for the session on cn. The login password
-// ("" for key logins) is tried first when sudo asks for one.
+// ("" for key logins) is tried first when sudo asks for one. A session on a
+// serial device has no cn, and its panel is off.
 func newFilePanel(a *App, cn *conn.Conn) *filePanel {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &filePanel{app: a, cn: cn, ctx: ctx, cancel: cancel}
-	l := cn.Login()
-	p.su.init(cn.Root(), l.User, l.Password)
 	p.list.Axis = layout.Vertical
 	p.xfers = newTransfers(a, p)
+	if cn == nil {
+		p.off = true
+		cancel()
+		return p
+	}
+	l := cn.Login()
+	p.su.init(cn.Root(), l.User, l.Password)
 	return p
 }
 
@@ -237,6 +247,9 @@ func (p *filePanel) chooseDownload(src string) {
 func (p *filePanel) width(gtx layout.Context, total int) int {
 	p.lastTotal = total
 	p.full = false
+	if p.off {
+		return 0
+	}
 	if !p.open {
 		if mobile {
 			return gtx.Dp(panelRailWTouch)
@@ -444,6 +457,9 @@ func describeProbeError(err error) string {
 // update handles clicks and timers. It reports whether the panel was
 // clicked, so the caller can hand keyboard focus back to the terminal.
 func (p *filePanel) update(gtx layout.Context) (clicked bool) {
+	if p.off {
+		return false
+	}
 	for {
 		ev, ok := gtx.Event(pointer.Filter{Target: p, Kinds: pointer.Press})
 		if !ok {

@@ -118,6 +118,35 @@ func CloneConnections(list []Connection) []Connection {
 	return out
 }
 
+// SerialConnection is a stored connection to a serial device, such as a
+// USB-to-serial converter.
+type SerialConnection struct {
+	// Alias, if set, is the name the connection is listed by.
+	Alias string `yaml:"alias,omitempty"`
+	// Device is the serial.Device.ID of the device. There is one connection
+	// for each device.
+	Device string `yaml:"device"`
+	// Product is what the device calls itself, to name it while it is not
+	// connected.
+	Product string `yaml:"product,omitempty"`
+	// The settings of the line; see serial.Settings.
+	Baud     int    `yaml:"baud"`
+	DataBits int    `yaml:"data_bits"`
+	Parity   string `yaml:"parity"`
+	StopBits int    `yaml:"stop_bits"`
+}
+
+// Name is what the connection is listed by.
+func (c SerialConnection) Name() string {
+	switch {
+	case c.Alias != "":
+		return c.Alias
+	case c.Product != "":
+		return c.Product
+	}
+	return c.Device
+}
+
 // SyncSettings say where the connections are synced to. They stay on this
 // device: only the connections are synced.
 type SyncSettings struct {
@@ -231,10 +260,12 @@ func NewMCPPath() string {
 
 // Config is the content of the config file.
 type Config struct {
-	Connections []Connection    `yaml:"connections"`
-	Sync        *SyncSettings   `yaml:"sync,omitempty"`
-	Crypto      *CryptoSettings `yaml:"crypto,omitempty"`
-	MCP         *MCPSettings    `yaml:"mcp,omitempty"`
+	Connections []Connection `yaml:"connections"`
+	// Serial are the stored connections to serial devices. They are synced.
+	Serial []SerialConnection `yaml:"serial,omitempty"`
+	Sync   *SyncSettings      `yaml:"sync,omitempty"`
+	Crypto *CryptoSettings    `yaml:"crypto,omitempty"`
+	MCP    *MCPSettings       `yaml:"mcp,omitempty"`
 	// View is how the connect screen lists the connections, ViewCards or
 	// ViewList; empty means it was never chosen (cards). It is synced.
 	View string `yaml:"view,omitempty"`
@@ -255,6 +286,12 @@ func (c *Config) Find(user, host string, port int) (Connection, bool) {
 		}
 	}
 	return Connection{}, false
+}
+
+// SerialIndex returns the index of the stored connection to the serial
+// device, or -1.
+func (c *Config) SerialIndex(device string) int {
+	return slices.IndexFunc(c.Serial, func(e SerialConnection) bool { return e.Device == device })
 }
 
 // Upsert replaces the entry for the same user/host/port or appends a new one.
@@ -283,7 +320,7 @@ func (c *Config) Delete(user, host string, port int) bool {
 
 // Clone returns a deep copy of c.
 func (c *Config) Clone() *Config {
-	out := &Config{Connections: CloneConnections(c.Connections), Crypto: c.Crypto.Clone(), MCP: c.MCP.Clone(), View: c.View}
+	out := &Config{Connections: CloneConnections(c.Connections), Serial: slices.Clone(c.Serial), Crypto: c.Crypto.Clone(), MCP: c.MCP.Clone(), View: c.View}
 	if c.Sync != nil {
 		s := *c.Sync
 		s.LegacyPassphrases = slices.Clone(s.LegacyPassphrases)

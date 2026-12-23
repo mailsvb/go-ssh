@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -229,14 +230,14 @@ func TestSyncFirstUploadThenMerge(t *testing.T) {
 	ctx := context.Background()
 
 	a := conn("root", "a", pw("1"))
-	res, err := Sync(ctx, s, "secret", []config.Connection{a}, "", nil)
+	res, err := Sync(ctx, s, "secret", []config.Connection{a}, nil, "", nil)
 	if err != nil || !res.Uploaded || fs.puts != 1 {
 		t.Fatalf("first sync: %+v, %v, puts %d", res, err, fs.puts)
 	}
 
 	// a second device with another connection
 	b := conn("admin", "b", pw("2"))
-	res2, err := Sync(ctx, s, "secret", []config.Connection{b}, "", &State{})
+	res2, err := Sync(ctx, s, "secret", []config.Connection{b}, nil, "", &State{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +246,7 @@ func TestSyncFirstUploadThenMerge(t *testing.T) {
 	}
 
 	// the first device picks it up and has nothing to upload
-	res3, err := Sync(ctx, s, "secret", res.Connections, "", res.State)
+	res3, err := Sync(ctx, s, "secret", res.Connections, nil, "", res.State)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,23 +283,23 @@ func TestSyncView(t *testing.T) {
 
 	// A file of an older version has no view: the local one is uploaded.
 	fs.seed(t, "secret", conn("root", "a", nil))
-	res, err := Sync(ctx, s, "secret", nil, config.ViewList, nil)
+	res, err := Sync(ctx, s, "secret", nil, nil, config.ViewList, nil)
 	if err != nil || res.View != config.ViewList || !res.Uploaded || res.State.BaseView != config.ViewList {
 		t.Fatalf("first sync: %+v, %v", res, err)
 	}
 
 	// Another device takes it over and has nothing to upload.
-	res2, err := Sync(ctx, s, "secret", res.Connections, "", &State{})
+	res2, err := Sync(ctx, s, "secret", res.Connections, nil, "", &State{})
 	if err != nil || res2.View != config.ViewList || res2.Uploaded {
 		t.Fatalf("second device: %+v, %v", res2, err)
 	}
 
 	// It switches back to cards; the first device follows.
-	res3, err := Sync(ctx, s, "secret", res2.Connections, config.ViewCards, res2.State)
+	res3, err := Sync(ctx, s, "secret", res2.Connections, nil, config.ViewCards, res2.State)
 	if err != nil || res3.View != config.ViewCards || !res3.Uploaded {
 		t.Fatalf("switch: %+v, %v", res3, err)
 	}
-	res4, err := Sync(ctx, s, "secret", res.Connections, config.ViewList, res.State)
+	res4, err := Sync(ctx, s, "secret", res.Connections, nil, config.ViewList, res.State)
 	if err != nil || res4.View != config.ViewCards || res4.Uploaded {
 		t.Fatalf("first device again: %+v, %v", res4, err)
 	}
@@ -314,7 +315,7 @@ func TestSyncRetriesOnConflict(t *testing.T) {
 		// another device writes between our GET and PUT
 		f.seed(t, "secret", conn("root", "a", pw("1")), conn("root", "c", pw("3")))
 	}
-	res, err := Sync(context.Background(), s, "secret", []config.Connection{conn("root", "b", pw("2"))}, "", &State{})
+	res, err := Sync(context.Background(), s, "secret", []config.Connection{conn("root", "b", pw("2"))}, nil, "", &State{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +330,7 @@ func TestSyncWrongPassphraseLeavesRemote(t *testing.T) {
 	defer srv.Close()
 	fs.seed(t, "other", conn("root", "a", pw("1")))
 	before := bytes.Clone(fs.data)
-	_, err := Sync(context.Background(), settings(srv.URL), "secret", []config.Connection{conn("root", "b", nil)}, "", nil)
+	_, err := Sync(context.Background(), settings(srv.URL), "secret", []config.Connection{conn("root", "b", nil)}, nil, "", nil)
 	if !errors.Is(err, ErrDecrypt) {
 		t.Fatalf("err = %v", err)
 	}
@@ -343,7 +344,7 @@ func TestSyncBadToken(t *testing.T) {
 	defer srv.Close()
 	s := settings(srv.URL)
 	s.Token = "nope"
-	if _, err := Sync(context.Background(), s, "secret", nil, "", nil); !errors.Is(err, ErrAuth) {
+	if _, err := Sync(context.Background(), s, "secret", nil, nil, "", nil); !errors.Is(err, ErrAuth) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -377,15 +378,15 @@ func TestCertPin(t *testing.T) {
 	defer srv.Close()
 	s := settings(srv.URL)
 	// without a pin the self-signed test certificate is not trusted
-	if _, err := Sync(context.Background(), s, "secret", nil, "", nil); err == nil {
+	if _, err := Sync(context.Background(), s, "secret", nil, nil, "", nil); err == nil {
 		t.Fatal("untrusted certificate accepted")
 	}
 	s.CertSHA256 = fmt.Sprintf("%x", sha256Sum(srv.Certificate().Raw))
-	if _, err := Sync(context.Background(), s, "secret", nil, "", nil); err != nil {
+	if _, err := Sync(context.Background(), s, "secret", nil, nil, "", nil); err != nil {
 		t.Fatalf("pinned certificate refused: %v", err)
 	}
 	s.CertSHA256 = strings.Repeat("00", 32)
-	if _, err := Sync(context.Background(), s, "secret", nil, "", nil); err == nil {
+	if _, err := Sync(context.Background(), s, "secret", nil, nil, "", nil); err == nil {
 		t.Fatal("wrong pin accepted")
 	}
 }
@@ -398,7 +399,7 @@ func TestSyncRekeysWithLegacyPassphrase(t *testing.T) {
 	s := settings(srv.URL)
 	s.LegacyPassphrases = []string{"older", "old"}
 	local := []config.Connection{conn("root", "a", pw("1"))}
-	res, err := Sync(context.Background(), s, "secret", local, "", nil)
+	res, err := Sync(context.Background(), s, "secret", local, nil, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,7 +413,7 @@ func TestSyncRekeysWithLegacyPassphrase(t *testing.T) {
 		t.Fatal("remote still opens with the old passphrase")
 	}
 	// again: the file opens with the password, nothing to upload
-	res, err = Sync(context.Background(), s, "secret", res.Connections, "", res.State)
+	res, err = Sync(context.Background(), s, "secret", res.Connections, nil, "", res.State)
 	if err != nil || res.Uploaded || res.Rekeyed {
 		t.Fatalf("second sync: %+v %v", res, err)
 	}
@@ -426,7 +427,7 @@ func TestSyncWrongLegacyLeavesRemote(t *testing.T) {
 	before := bytes.Clone(fs.data)
 	s := settings(srv.URL)
 	s.LegacyPassphrases = []string{"old"}
-	_, err := Sync(context.Background(), s, "secret", nil, "", nil)
+	_, err := Sync(context.Background(), s, "secret", nil, nil, "", nil)
 	if !errors.Is(err, ErrDecrypt) || fs.puts != 0 || !bytes.Equal(fs.data, before) {
 		t.Fatalf("err %v, puts %d", err, fs.puts)
 	}
@@ -481,3 +482,56 @@ func TestMigrateState(t *testing.T) {
 }
 
 func sha256Sum(b []byte) [32]byte { return sha256.Sum256(b) }
+
+func TestMergeSerial(t *testing.T) {
+	c := func(dev string, baud int, alias string) config.SerialConnection {
+		return config.SerialConnection{Device: dev, Baud: baud, Alias: alias, DataBits: 8, Parity: "N", StopBits: 1}
+	}
+	base := []config.SerialConnection{c("a", 9600, ""), c("b", 9600, ""), c("c", 9600, ""), c("d", 9600, "")}
+	local := []config.SerialConnection{c("a", 115200, ""), c("c", 9600, ""), c("d", 1200, "x")}
+	remote := []config.SerialConnection{c("a", 9600, "A"), c("b", 9600, ""), c("d", 2400, "x"), c("e", 300, "")}
+	got, conflicts := MergeSerial(base, local, remote)
+	// a: both changes, b: deleted here, c: deleted there, d: conflict, e: new
+	want := []config.SerialConnection{c("a", 115200, "A"), c("d", 1200, "x"), c("e", 300, "")}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+	if len(conflicts) != 1 || conflicts[0].Label != "x" || !slices.Equal(conflicts[0].Fields, []string{"baud rate"}) {
+		t.Errorf("conflicts %+v", conflicts)
+	}
+}
+
+func TestSyncSerial(t *testing.T) {
+	fs := &fakeFS{}
+	srv := httptest.NewServer(fs)
+	defer srv.Close()
+	s := settings(srv.URL)
+	ctx := context.Background()
+	list := []config.SerialConnection{{Device: "usb:1", Baud: 9600, DataBits: 8, Parity: "N", StopBits: 1}}
+
+	res, err := Sync(ctx, s, "secret", nil, list, "", nil)
+	if err != nil || !res.Uploaded || !SameSerial(res.State.BaseSerial, list) {
+		t.Fatalf("first sync: %+v, %v", res, err)
+	}
+	res2, err := Sync(ctx, s, "secret", nil, nil, "", &State{})
+	if err != nil || res2.Uploaded || !SameSerial(res2.Serial, list) {
+		t.Fatalf("second device: %+v, %v", res2, err)
+	}
+
+	// An older version writes the file without them: they are put back.
+	fs.seed(t, "secret", conn("root", "a", nil))
+	res, err = Sync(ctx, s, "secret", nil, res.Serial, "", res.State)
+	if err != nil || !res.Uploaded || !SameSerial(res.Serial, list) || len(res.Connections) != 1 {
+		t.Fatalf("after an older version: %+v, %v", res, err)
+	}
+
+	// Deleting the last one reaches the other device.
+	res, err = Sync(ctx, s, "secret", res.Connections, nil, "", res.State)
+	if err != nil || !res.Uploaded || len(res.Serial) != 0 {
+		t.Fatalf("delete: %+v, %v", res, err)
+	}
+	res2, err = Sync(ctx, s, "secret", nil, res2.Serial, "", res2.State)
+	if err != nil || len(res2.Serial) != 0 || res2.Uploaded {
+		t.Fatalf("second device after delete: %+v, %v", res2, err)
+	}
+}

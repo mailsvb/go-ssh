@@ -54,6 +54,8 @@ type App struct {
 	// conns are the open connections, for the MCP server.
 	conns conn.Registry
 	mcp   mcpState
+	// serial knows the serial devices that are connected.
+	serial serialWatch
 	// toast is the error on the connect screen.
 	toast errorToast
 
@@ -105,6 +107,7 @@ func Run(w *app.Window) error {
 	}
 
 	a.startDragQueue()
+	a.watchSerial()
 	a.native.SetDropHandler(a)
 	a.native.StartTray(trayEvents{a}, a.loc.Dir)
 
@@ -230,6 +233,7 @@ func (a *App) layout(gtx layout.Context) {
 		zone = image.Rectangle{}
 	}
 	a.drop.set(zone)
+	a.wantSerial()
 	a.layoutTabMenu(gtx)
 	// Transfer questions belong to a session but show over any tab.
 	if a.overlay == nil {

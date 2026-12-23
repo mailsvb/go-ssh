@@ -17,6 +17,7 @@ import (
 	"gioui.org/widget/material"
 
 	"go-ssh/internal/config"
+	"go-ssh/internal/serial"
 	"go-ssh/internal/sshkey"
 )
 
@@ -29,10 +30,15 @@ const (
 )
 
 // connEditor is the window over the dashboard that adds or edits a stored
-// connection. Its fields are App.form.
+// connection. Its fields are App.form, or those of serial.
 type connEditor struct {
 	open bool
 	mode editMode
+	// onSerial says that the window shows a serial connection. A new one is
+	// picked with the tabs, SSH and serial.
+	onSerial bool
+	tabs     [2]widget.Clickable
+	serial   serialForm
 	// orig is the identity (user, host, port) of the edited connection.
 	orig config.Connection
 	// note says why the editor opened, such as a missing password; err is
@@ -85,6 +91,7 @@ func (a *App) closeEditor() {
 		return
 	}
 	a.edit.open = false
+	a.edit.serial = serialForm{}
 	a.form = newConnectForm()
 }
 
@@ -251,6 +258,33 @@ func (a *App) connectTo(c config.Connection) {
 // handleEditor processes the editor's input.
 func (a *App) handleEditor(gtx layout.Context) {
 	e, f := &a.edit, a.form
+	for {
+		ev, ok := gtx.Event(key.Filter{Name: key.NameEscape})
+		if !ok {
+			break
+		}
+		if ke, ok := ev.(key.Event); ok && ke.State == key.Press {
+			a.closeEditor()
+			return
+		}
+	}
+	if e.close.Clicked(gtx) {
+		a.closeEditor()
+		return
+	}
+	for i := range e.tabs {
+		if e.tabs[i].Clicked(gtx) && !e.saving && e.onSerial != (i == 1) {
+			e.onSerial = i == 1
+			e.err = ""
+			if !e.onSerial {
+				f.focus = &f.host
+			}
+		}
+	}
+	if e.onSerial {
+		a.handleSerialForm(gtx)
+		return
+	}
 	submit := false
 	for _, ed := range f.editors() {
 		for {
@@ -267,20 +301,6 @@ func (a *App) handleEditor(gtx layout.Context) {
 				}
 			}
 		}
-	}
-	for {
-		ev, ok := gtx.Event(key.Filter{Name: key.NameEscape})
-		if !ok {
-			break
-		}
-		if ke, ok := ev.(key.Event); ok && ke.State == key.Press {
-			a.closeEditor()
-			return
-		}
-	}
-	if e.close.Clicked(gtx) {
-		a.closeEditor()
-		return
 	}
 	if f.pickKey.Clicked(gtx) {
 		a.chooseKeyFile()
@@ -356,6 +376,9 @@ func (a *App) editorContent(gtx layout.Context) layout.Dimensions {
 	title, sub := "New connection", "Stored connections show up on the start screen."
 	if e.mode == editChange {
 		title, sub = "Edit connection", e.orig.Label()
+		if e.onSerial {
+			sub = e.serial.origName
+		}
 	}
 	children := []layout.FlexChild{
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -390,7 +413,20 @@ func (a *App) editorContent(gtx layout.Context) layout.Dimensions {
 			vspace(16),
 		)
 	}
-	children = append(children, layout.Rigid(a.formFields), vspace(20))
+	if e.mode == editAdd && serial.Supported {
+		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			active := 0
+			if e.onSerial {
+				active = 1
+			}
+			return segmented(gtx, th, e.tabs[:], []string{"SSH", "Serial"}, active)
+		}), vspace(18))
+	}
+	fields := a.formFields
+	if e.onSerial {
+		fields = a.serialFields
+	}
+	children = append(children, layout.Rigid(fields), vspace(20))
 	children = append(children, formMessage(th, e.err, "")...)
 	children = append(children, layout.Rigid(a.editorButtons))
 	// On phones the file sits in the app's sandbox, out of the user's reach.
@@ -418,8 +454,10 @@ func (a *App) editorButtons(gtx layout.Context) layout.Dimensions {
 	case a.connecting:
 		connectTxt = "Connecting…"
 	}
+	// A serial connection can be stored while its device is missing.
+	missing := e.onSerial && !a.serialPresent(e.serial.device)
 	saveConnect := func(gtx layout.Context) layout.Dimensions {
-		if busy || a.connecting {
+		if busy || a.connecting || missing {
 			gtx = gtx.Disabled()
 		}
 		return button(gtx, th, &e.saveConnect, btnPrimary, connectTxt)
@@ -435,12 +473,12 @@ func (a *App) editorButtons(gtx layout.Context) layout.Dimensions {
 			gtx = gtx.Disabled()
 		}
 		if e.mode == editChange {
-			if a.editIndex() < 0 {
+			if (e.onSerial && a.cfg.SerialIndex(e.serial.orig) < 0) || (!e.onSerial && a.editIndex() < 0) {
 				return layout.Dimensions{}
 			}
 			return button(gtx, th, &e.del, btnDanger, "Delete")
 		}
-		if a.connecting {
+		if a.connecting || missing {
 			gtx = gtx.Disabled()
 		}
 		return textButton(gtx, th, &e.once, "Connect without saving")
@@ -492,6 +530,8 @@ func textButton(gtx layout.Context, th *material.Theme, c *widget.Clickable, txt
 type deleteConfirm struct {
 	open   bool
 	target config.Connection
+	// serial, if set, is the connection to delete instead of target.
+	serial *config.SerialConnection
 
 	ok, cancel, block widget.Clickable
 }
@@ -541,8 +581,18 @@ func (a *App) layoutDeleteConfirm(gtx layout.Context) {
 	}
 	if d.ok.Clicked(gtx) {
 		d.open = false
-		a.deleteConnection(d.target)
+		if d.serial != nil {
+			a.deleteSerial(*d.serial)
+		} else {
+			a.deleteConnection(d.target)
+		}
 		return
+	}
+	name := connTitle(d.target)
+	text := "The stored login and the pinned host key of " + d.target.Label() + " are removed. Open sessions stay connected."
+	if d.serial != nil {
+		name = d.serial.Name()
+		text = "The stored settings of the device are removed. Open sessions stay connected."
 	}
 	gtx.Execute(key.FocusCmd{Tag: d})
 	th := a.th
@@ -570,14 +620,14 @@ func (a *App) layoutDeleteConfirm(gtx layout.Context) {
 						}),
 						hspace(12),
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-							l := label(th, 17, colText, "Delete "+connTitle(d.target)+"?")
+							l := label(th, 17, colText, "Delete "+name+"?")
 							l.Font.Weight = font.SemiBold
 							return l.Layout(gtx)
 						}),
 					)
 				}),
 				vspace(12),
-				layout.Rigid(label(th, 13, colMuted, "The stored login and the pinned host key of "+d.target.Label()+" are removed. Open sessions stay connected.").Layout),
+				layout.Rigid(label(th, 13, colMuted, text).Layout),
 				vspace(20),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,

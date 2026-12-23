@@ -29,6 +29,7 @@ import (
 	"gioui.org/widget/material"
 	"golang.org/x/image/math/fixed"
 
+	"go-ssh/internal/config"
 	"go-ssh/internal/conn"
 	"go-ssh/internal/sshclient"
 	"go-ssh/internal/term"
@@ -46,10 +47,12 @@ const (
 // terminalView renders a remote shell and forwards keyboard input to it.
 type terminalView struct {
 	app   *App
-	label string // user@host:port, for messages and the window title
-	cn    *conn.Conn
-	shell *sshclient.Shell
-	term  *term.Terminal
+	label string     // user@host:port, for messages and the window title
+	cn    *conn.Conn // nil on a serial device
+	// serial is the device and its settings; nil for an SSH session.
+	serial *config.SerialConnection
+	shell  shell
+	term   *term.Terminal
 	// input queues bytes for the shell; nil while there is none to take them.
 	input atomic.Pointer[inputQueue]
 	snap  term.Snapshot
@@ -145,6 +148,16 @@ type terminalView struct {
 	keyLogin keyState
 }
 
+// shell is what the terminal talks to: an *sshclient.Shell or a
+// *serial.Session.
+type shell interface {
+	io.Writer
+	Resize(cols, rows int) error
+	Done() <-chan struct{}
+	Err() error
+	Close() error
+}
+
 func newTerminalView(a *App, cn *conn.Conn, label string, login loginInfo) *terminalView {
 	ctx, cancel := context.WithCancel(context.Background())
 	tv := &terminalView{
@@ -220,21 +233,24 @@ func (tv *terminalView) start(cols, rows int) {
 	}()
 }
 
+// feedShell passes the input in q on to sh until sh ends.
+func feedShell(sh shell, q inputQueue) {
+	for {
+		select {
+		case p := <-q:
+			if _, err := sh.Write(p); err != nil {
+				return
+			}
+		case <-sh.Done():
+			return
+		}
+	}
+}
+
 // runShell feeds sh, which was opened on cn with the given size, from q until
 // it ends, and then closes cn. up runs on the UI goroutine first.
 func (tv *terminalView) runShell(cn *conn.Conn, sh *sshclient.Shell, q inputQueue, cols, rows int, up func()) {
-	go func() {
-		for {
-			select {
-			case p := <-q:
-				if _, err := sh.Write(p); err != nil {
-					return
-				}
-			case <-sh.Done():
-				return
-			}
-		}
-	}()
+	go feedShell(sh, q)
 	tv.app.post(func() {
 		if tv.ctx.Err() != nil {
 			cn.Close() // the tab was closed meanwhile
@@ -264,7 +280,9 @@ func (tv *terminalView) close() {
 	if tv.shell != nil {
 		tv.shell.Close()
 	}
-	tv.cn.Close()
+	if tv.cn != nil {
+		tv.cn.Close()
+	}
 }
 
 func (tv *terminalView) measure(gtx layout.Context, th *material.Theme) {

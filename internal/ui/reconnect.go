@@ -68,9 +68,10 @@ type link struct {
 	reason  string // why it is not up
 	upSince time.Time
 	retryAt time.Time
-	tries   int // attempts since the connection was last stable
-	refused int // logins refused since the connection was lost
-	gen     int // tells a timer that its attempt is no longer wanted
+	tries   int  // attempts since the connection was last stable
+	refused int  // logins refused since the connection was lost
+	opening bool // a serial device is being opened
+	gen     int  // tells a timer that its attempt is no longer wanted
 
 	retryBtn, closeBtn, bg widget.Clickable
 }
@@ -236,7 +237,11 @@ func (tv *terminalView) connectionLost(reason string) {
 	if time.Since(l.upSince) >= stableAfter {
 		l.tries = 0
 	}
-	tv.waitRetry(retryDelay(l.tries), reason)
+	delay := retryDelay(l.tries)
+	if tv.serial != nil {
+		delay = serialRetry
+	}
+	tv.waitRetry(delay, reason)
 	if tv.app.current() != tv {
 		tv.app.tabs.notify("Connection to "+tv.label+" lost, reconnecting.", true)
 	}
@@ -280,6 +285,10 @@ func (tv *terminalView) retryNow() {
 // redial connects again with the login of the session and opens a new shell.
 func (tv *terminalView) redial() {
 	if tv.ctx.Err() != nil {
+		return
+	}
+	if tv.serial != nil {
+		tv.reopenSerial()
 		return
 	}
 	l := &tv.link
@@ -390,10 +399,12 @@ func (tv *terminalView) layoutLink(gtx layout.Context, th *material.Theme, size 
 		return
 	}
 	title := "Not connected"
-	switch l.state {
-	case linkDialing:
+	switch {
+	case tv.serial != nil:
+		title = "Not connected. Waiting for the device…"
+	case l.state == linkDialing:
 		title = "Connection lost. Reconnecting…"
-	case linkWaiting:
+	case l.state == linkWaiting:
 		left := l.retryAt.Sub(gtx.Now)
 		sec := max(int((left+time.Second-1)/time.Second), 0)
 		title = fmt.Sprintf("Connection lost. Reconnecting in %d s", sec)

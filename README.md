@@ -55,6 +55,12 @@ download a session's whole history as a text file · runs on in the menu bar
 or notification area when you close the window, with a menu that connects to
 any saved server.
 
+#### 🔌 Serial consoles too
+Open a terminal on a USB-to-serial converter, stored and started like an SSH
+connection · connected devices are found by themselves · sessions go on after
+replugging · on macOS also FTDI converters the system has no driver for.
+macOS and Windows only.
+
 #### 📁 A Files panel that follows your shell
 Lists the shell's current directory and tracks every `cd`, without typing a
 thing into your shell · drag files in to upload, drag rows out to download ·
@@ -196,6 +202,7 @@ internal/conn           one connection's services: shell, commands typed into
                         it, exec, file access, root through sudo (root SFTP),
                         channel budget; registry of the open connections
 internal/hostkey        fingerprints and randomart
+internal/serial         serial devices: finding and opening them, FTDI over USB
 internal/keylogin       key login check, add/remove keys in authorized_keys
 internal/mcpserver      MCP server over HTTP for AI agents
 internal/native         native dialogs and file drag & drop (macOS, Windows),

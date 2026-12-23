@@ -78,6 +78,13 @@ this setting drops it from the synced file when it uploads a change; the next
 device that switches the view puts it back. Phones and tablets always show the
 list, but keep the setting for the others.
 
+### Serial devices
+
+Connections to [serial devices](usage.md#serial-devices) are synced and merged
+like the others. A version without them drops them from the synced file when it
+uploads a change; the next device that knows them puts them back. Phones and
+tablets do not show them, but keep them for the others.
+
 ### Operating systems
 
 The [operating system](usage.md#operating-system-icons) found for a connection

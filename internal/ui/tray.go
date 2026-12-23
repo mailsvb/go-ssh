@@ -41,11 +41,16 @@ func (a *App) updateTray() {
 
 // trayConnections are the entries of the tray's Connect menu. The label is
 // their ID: it is unique, and stays right when the list changes while the
-// menu is open.
+// menu is open. Serial devices are only listed while they are connected.
 func (a *App) trayConnections() []native.TrayConnection {
-	list := make([]native.TrayConnection, len(a.cfg.Connections))
-	for i, c := range a.cfg.Connections {
-		list[i] = native.TrayConnection{ID: c.Label(), Name: c.Name()}
+	list := make([]native.TrayConnection, 0, len(a.cfg.Connections))
+	for _, c := range a.cfg.Connections {
+		list = append(list, native.TrayConnection{ID: c.Label(), Name: c.Name()})
+	}
+	for _, c := range a.serialConns() {
+		if a.serialPresent(c.Device) {
+			list = append(list, native.TrayConnection{ID: serialKey(c.Device), Name: c.Name()})
+		}
 	}
 	return list
 }
@@ -68,6 +73,13 @@ func (a *App) trayConnect(id string) {
 		a.openNewTab()
 		a.connectTo(c) // the editor asks for a login that is not stored
 		return
+	}
+	for _, c := range a.serialConns() {
+		if serialKey(c.Device) == id {
+			a.openNewTab()
+			a.connectSerial(c)
+			return
+		}
 	}
 	a.openNewTab()
 	a.showError("The connection to " + id + " is no longer stored.")
